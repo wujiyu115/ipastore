@@ -24,6 +24,7 @@ SETTING_KEYS = (
     "source_icon",
     "public_base_url",
     "poll_minutes",
+    "keep_versions",
 )
 
 
@@ -68,6 +69,17 @@ def public_base(request: Request) -> str:
     return f"{proto}://{host}"
 
 
+def _version_or_404(key: str):
+    conn = db.get_conn()
+    try:
+        row = conn.execute("SELECT * FROM versions WHERE download_key=?", (key,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        raise HTTPException(404, "not found")
+    return row
+
+
 def _row_or_404(where: str, value):
     conn = db.get_conn()
     try:
@@ -110,31 +122,39 @@ def create_app() -> FastAPI:
 
     @app.get("/dl/{key}/{filename}")
     def download(key: str, filename: str):
-        row = _row_or_404("download_key", key)
-        if not row["ipa_path"] or not Path(row["ipa_path"]).exists():
+        row = _version_or_404(key)
+        path = db.file_path(row["ipa_path"]) if row["ipa_path"] else None
+        if not path or not path.exists():
             raise HTTPException(404, "not found")
-        return FileResponse(row["ipa_path"], media_type="application/octet-stream",
+        return FileResponse(path, media_type="application/octet-stream",
                             filename=f"{row['app_name'] or 'app'}.ipa")
 
     @app.get("/icon/{key}.png")
     def icon(key: str):
-        row = _row_or_404("download_key", key)
-        if not row["icon_path"] or not Path(row["icon_path"]).exists():
+        row = _version_or_404(key)
+        path = db.file_path(row["icon_path"]) if row["icon_path"] else None
+        if not path or not path.exists():
             raise HTTPException(404, "not found")
-        return FileResponse(row["icon_path"], media_type="image/png")
+        return FileResponse(path, media_type="image/png")
 
     # ---- admin API ----
 
     def list_repos():
         conn = db.get_conn()
         try:
-            rows = conn.execute("SELECT * FROM repos ORDER BY id").fetchall()
+            rows = conn.execute(
+                "SELECT r.*, "
+                "(SELECT COUNT(*) FROM versions v WHERE v.repo=r.repo) AS versions_count, "
+                "(SELECT COALESCE(SUM(v.ipa_size),0) FROM versions v WHERE v.repo=r.repo) AS versions_size "
+                "FROM repos r ORDER BY r.id"
+            ).fetchall()
         finally:
             conn.close()
         return {"repos": [dict(r) for r in rows]}
 
     def settings_payload() -> dict:
         data = {k: db.get_setting(k) for k in SETTING_KEYS}
+        data["keep_versions"] = data["keep_versions"] or str(db.keep_versions())
         data["github_token_set"] = bool(db.get_setting("github_token"))
         return data
 
@@ -186,11 +206,13 @@ def create_app() -> FastAPI:
     @app.delete("/api/repos/{repo_id}", dependencies=[Depends(require_admin)])
     def api_delete_repo(repo_id: int):
         row = _row_or_404("id", repo_id)
-        for field in ("ipa_path", "icon_path"):
-            if row[field]:
-                Path(row[field]).unlink(missing_ok=True)
         conn = db.get_conn()
         try:
+            for v in conn.execute("SELECT ipa_path, icon_path FROM versions WHERE repo=?", (row["repo"],)).fetchall():
+                for field in ("ipa_path", "icon_path"):
+                    if v[field]:
+                        db.file_path(v[field]).unlink(missing_ok=True)
+            conn.execute("DELETE FROM versions WHERE repo=?", (row["repo"],))
             conn.execute("DELETE FROM repos WHERE id=?", (repo_id,))
             conn.commit()
         finally:

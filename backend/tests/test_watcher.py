@@ -29,14 +29,22 @@ def _row(repo="me/app"):
         conn.close()
 
 
-class SyncGH:
-    """Fake GitHub: fixed candidate + downloads counting."""
+def _versions(repo="me/app"):
+    conn = db.get_conn()
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM versions WHERE repo=? ORDER BY id", (repo,)).fetchall()]
+    finally:
+        conn.close()
 
-    def __init__(self, artifact_zip: bytes, ts="2026-02-01T00:00:00Z"):
+
+class SyncGH:
+    """Fake GitHub: one candidate artifact, id configurable to simulate new builds."""
+
+    def __init__(self, artifact_zip: bytes, ts="2026-02-01T00:00:00Z", artifact_id=2):
         self.artifact_zip = artifact_zip
         self.ts = ts
+        self.artifact_id = artifact_id
         self.download_calls = 0
-        self.candidate_calls = 0
 
     def get(self, path):
         if "/releases" in path:
@@ -44,8 +52,9 @@ class SyncGH:
         if "/actions/runs?" in path:
             return {"workflow_runs": [{"id": 1, "updated_at": self.ts}]}
         if "/artifacts" in path:
-            return {"artifacts": [{"id": 2, "name": "App-iOS", "expired": False,
-                                   "created_at": self.ts, "archive_download_url": "https://api/zip/2"}]}
+            return {"artifacts": [{"id": self.artifact_id, "name": "App-iOS", "expired": False,
+                                   "created_at": self.ts,
+                                   "archive_download_url": f"https://api/zip/{self.artifact_id}"}]}
         raise AssertionError(path)
 
     def download(self, url, dest, accept=""):
@@ -54,8 +63,8 @@ class SyncGH:
         dest.write_bytes(self.artifact_zip)
 
 
-def _artifact_zip(tmp_path) -> bytes:
-    ipa = make_ipa(tmp_path / "src.ipa", bundle_id="com.trail.nex", name="TrailNex", version="9.9.9")
+def _artifact_zip(tmp_path, version="9.9.9") -> bytes:
+    ipa = make_ipa(tmp_path / "src.ipa", bundle_id="com.trail.nex", name="TrailNex", version=version)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.write(ipa, "TrailNex.ipa")
@@ -73,8 +82,12 @@ def test_sync_repo_stores_ipa_and_metadata(env):
     assert row["last_ref"] == "artifact:2"
     assert row["download_key"]
     assert row["ipa_size"] > 0
-    assert open(row["ipa_path"], "rb").read()
-    assert open(row["icon_path"], "rb").read() == b"png-bytes"
+    assert (db.data_dir() / row["ipa_path"]).stat().st_size > 0
+    assert (db.data_dir() / row["icon_path"]).read_bytes() == b"png-bytes"
+    versions = _versions()
+    assert len(versions) == 1
+    assert versions[0]["download_key"] == row["download_key"]
+    assert versions[0]["version"] == "9.9.9"
 
 
 def test_sync_repo_skips_unchanged_ref(env):
@@ -82,6 +95,7 @@ def test_sync_repo_skips_unchanged_ref(env):
     watcher.sync_repo(_row(), gh=gh)
     watcher.sync_repo(_row(), gh=gh)
     assert gh.download_calls == 1
+    assert len(_versions()) == 1
 
 
 def test_sync_repo_records_error(env):
@@ -93,3 +107,26 @@ def test_sync_repo_records_error(env):
     row = _row()
     assert "404" in row["last_error"]
     assert row["ipa_path"] == ""
+
+
+def test_keeps_n_versions_and_prunes_old_files(env):
+    db.set_setting("keep_versions", "2")
+    for i, ver in enumerate(("1.0.0", "2.0.0", "3.0.0")):
+        gh = SyncGH(_artifact_zip(env, ver), artifact_id=i + 1, ts=f"2026-02-0{i + 1}T00:00:00Z")
+        watcher.sync_repo(_row(), gh=gh)
+    versions = _versions()
+    assert [v["version"] for v in versions] == ["2.0.0", "3.0.0"]
+    for v in versions:
+        assert (db.data_dir() / v["ipa_path"]).exists()
+        assert (db.data_dir() / v["icon_path"]).exists()
+    assert len(list((db.data_dir() / "ipas" / "me__app").glob("*.ipa"))) == 2
+    assert len(list((db.data_dir() / "icons").glob("*.png"))) == 2
+    assert _row()["version"] == "3.0.0"
+
+
+def test_keep_versions_default_is_three(env):
+    assert db.keep_versions() == 3
+    db.set_setting("keep_versions", "0")
+    assert db.keep_versions() == 1
+    db.set_setting("keep_versions", "abc")
+    assert db.keep_versions() == 3

@@ -92,15 +92,15 @@ def test_refresh_without_repo_404(tmp_path, monkeypatch):
 def test_download_and_icon_endpoints(tmp_path, monkeypatch):
     c = _client(tmp_path, monkeypatch)
     import db
-    ipa = tmp_path / "data" / "a.ipa"
-    ipa.parent.mkdir(parents=True, exist_ok=True)
-    ipa.write_bytes(b"IPA-BYTES")
-    icon = tmp_path / "data" / "a.png"
-    icon.write_bytes(b"PNG")
+    data = db.data_dir()
+    (data / "ipas").mkdir(parents=True, exist_ok=True)
+    (data / "ipas" / "a.ipa").write_bytes(b"IPA-BYTES")
+    (data / "icons").mkdir(parents=True, exist_ok=True)
+    (data / "icons" / "a.png").write_bytes(b"PNG")
     conn = db.get_conn()
     conn.execute(
-        "INSERT INTO repos(repo, app_name, ipa_path, icon_path, download_key) VALUES ('me/app','Demo',?,?,?)",
-        (str(ipa), str(icon), "k" * 16),
+        "INSERT INTO versions(repo, ref, download_key, app_name, ipa_path, icon_path) VALUES ('me/app','artifact:1',?,?,?,?)",
+        ("k" * 16, "Demo", "ipas/a.ipa", "icons/a.png"),
     )
     conn.commit()
     conn.close()
@@ -109,6 +109,35 @@ def test_download_and_icon_endpoints(tmp_path, monkeypatch):
     r = c.get(f"/icon/{'k' * 16}.png")
     assert r.status_code == 200 and r.content == b"PNG"
     assert c.get("/dl/unknown/Demo.ipa").status_code == 404
+
+
+def test_settings_keep_versions(tmp_path, monkeypatch):
+    c = _client(tmp_path, monkeypatch)
+    assert c.get("/api/settings").json()["keep_versions"] == "3"
+    assert c.put("/api/settings", json={"keep_versions": "5"}).json()["keep_versions"] == "5"
+
+
+def test_migrates_legacy_absolute_paths_into_versions(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "cache"))
+    import db
+    db.init_db()
+    conn = db.get_conn()
+    conn.execute(
+        "INSERT INTO repos(repo, last_ref, download_key, app_name, ipa_path, icon_path, ipa_size) "
+        "VALUES ('me/app','artifact:9','oldkey','Demo','/old/data/ipas/me__app/x.ipa','/old/data/icons/x.png',10)"
+    )
+    conn.commit()
+    conn.close()
+    db.init_db()
+    conn = db.get_conn()
+    row = conn.execute("SELECT ipa_path, icon_path FROM repos WHERE repo='me/app'").fetchone()
+    assert row["ipa_path"] == "ipas/me__app/x.ipa"
+    assert row["icon_path"] == "icons/x.png"
+    v = conn.execute("SELECT * FROM versions WHERE repo='me/app'").fetchone()
+    assert v["download_key"] == "oldkey" and v["ref"] == "artifact:9"
+    assert conn.execute("SELECT COUNT(*) c FROM versions").fetchone()["c"] == 1
+    conn.close()
 
 
 def test_spa_fallback_serves_index(tmp_path, monkeypatch):

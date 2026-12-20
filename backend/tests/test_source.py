@@ -8,7 +8,7 @@ from helpers import make_ipa
 
 def _seed(tmp_path, **overrides):
     conn = db.get_conn()
-    watcher_defaults = {
+    defaults = {
         "repo": "me/app",
         "enabled": 1,
         "pattern": "ipa,ios",
@@ -16,32 +16,35 @@ def _seed(tmp_path, **overrides):
         "app_name": "Demo",
         "version": "1.2.3",
         "build": "45",
-        "ipa_path": str(tmp_path / "a.ipa"),
-        "icon_path": str(tmp_path / "a.png"),
+        "ipa_path": "ipas/me__app/a.ipa",
+        "icon_path": "icons/a.png",
         "ipa_size": 123,
         "ipa_date": time.time(),
         "download_key": "k" * 16,
     }
-    watcher_defaults.update(overrides)
+    defaults.update(overrides)
     conn.execute(
         "INSERT INTO repos(repo, enabled, pattern, bundle_id, app_name, version, build, ipa_path, icon_path, ipa_size, ipa_date, download_key) "
         "VALUES (:repo,:enabled,:pattern,:bundle_id,:app_name,:version,:build,:ipa_path,:icon_path,:ipa_size,:ipa_date,:download_key)",
-        watcher_defaults,
+        defaults,
     )
     conn.commit()
     conn.close()
 
 
-def _files(tmp_path):
-    make_ipa(tmp_path / "a.ipa")
-    (tmp_path / "a.png").write_bytes(b"png")
+def _files():
+    data = db.data_dir()
+    (data / "ipas" / "me__app").mkdir(parents=True, exist_ok=True)
+    (data / "icons").mkdir(parents=True, exist_ok=True)
+    make_ipa(data / "ipas" / "me__app" / "a.ipa")
+    (data / "icons" / "a.png").write_bytes(b"png")
 
 
 def test_build_source_matches_qingsongqian_schema(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "t.db"))
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     db.init_db()
-    _files(tmp_path)
+    _files()
     _seed(tmp_path)
     db.set_setting("source_name", "测试源")
     data = source.build_source("https://ipa.example.com/")
@@ -64,8 +67,8 @@ def test_build_source_skips_disabled_and_missing_files(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "t.db"))
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     db.init_db()
-    _files(tmp_path)
+    _files()
     _seed(tmp_path, enabled=0)
     assert source.build_source("https://x")["apps"] == []
-    _seed(tmp_path, repo="me/other", ipa_path=str(tmp_path / "missing.ipa"))
+    _seed(tmp_path, repo="me/other", ipa_path="ipas/missing.ipa")
     assert [a["downloadURL"] for a in source.build_source("https://x")["apps"]] == []

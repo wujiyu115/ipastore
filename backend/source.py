@@ -1,8 +1,7 @@
 from datetime import datetime
-from pathlib import Path
 from urllib.parse import quote
 
-from db import get_conn, get_setting
+from db import data_dir, get_conn, get_setting
 
 
 def build_source(base_url: str) -> dict:
@@ -17,10 +16,10 @@ def build_source(base_url: str) -> dict:
         conn.close()
     apps = []
     for r in rows:
-        if not r["ipa_path"] or not Path(r["ipa_path"]).exists():
+        if not r["ipa_path"] or not (data_dir() / r["ipa_path"]).exists():
             continue
         key = r["download_key"]
-        has_icon = bool(r["icon_path"]) and Path(r["icon_path"]).exists()
+        has_icon = bool(r["icon_path"]) and (data_dir() / r["icon_path"]).exists()
         updated = datetime.fromtimestamp(r["ipa_date"] or 0).astimezone().isoformat(timespec="seconds")
         name = r["app_name"] or r["repo"].split("/")[-1]
         apps.append({

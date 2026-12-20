@@ -42,9 +42,9 @@
 
 - 后台可添加多个监听仓库（`owner/repo`），可选 `pattern`（逗号分隔的产物名关键字，默认 `ipa,ios`）。
 - 每次轮询取最新的 Releases 中 `.ipa` 附件和成功的 Actions artifacts（zip 内的 `.ipa`），按时间取最新。
-- 发现新产物后下载、解析 `Info.plist`（Bundle ID / 名称 / 版本 / 图标），替换本地缓存并更新源。
+- 发现新产物后下载、解析 `Info.plist`（Bundle ID / 名称 / 版本 / 图标），新版本另存为一个带独立 `download_key` 的文件，旧地址继续可下；超过「每个仓库保留版本数」（默认 3，可后台改）的旧版本连文件一起删。
 - 私有项目：在后台设置里填 GitHub Token（需 `repo` 权限），API 与产物下载都会带 Token。
-- 下载地址是随机 `key` 的固定路径，签名软件无需鉴权即可下载；旧版本文件被覆盖，不堆积磁盘。
+- 磁盘拆分：SQLite 在 `DB_PATH`（`/app/data/ipastore.db`，很小），IPA/图标缓存按 `DATA_DIR` 存（默认与 DB 同目录，可挂到不参与云备份的路径，例如 `/app/cache`）。
 - 后台 `/api/*` 与页面：局域网直接访问；经反向代理访问（带 `X-Forwarded-For` 公网 IP）需 Basic Auth（用户名 `admin`，密码取 `IPASTORE_ADMIN_PASSWORD` 或首次生成的随机密码）。
 
 ## 开发
@@ -69,5 +69,7 @@ Docker 镜像由 GitHub Actions 构建并推送到 `ghcr.io/wujiyu115/ipastore:l
 docker run -d --name ipastore --restart unless-stopped \
   -p 6101:6101 \
   -v /mnt/user/appdata/ipastore/data:/app/data \
+  -v /mnt/user/ipastore_cache:/app/cache \
+  -e DATA_DIR=/app/cache \
   ghcr.io/wujiyu115/ipastore:latest
 ```

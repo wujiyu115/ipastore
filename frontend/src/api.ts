@@ -17,6 +17,8 @@ export type Repo = {
   ipa_date: number;
   download_key: string;
   updated_at: number;
+  versions_count: number;
+  versions_size: number;
 };
 
 export type Settings = {
@@ -26,6 +28,7 @@ export type Settings = {
   source_icon: string;
   public_base_url: string;
   poll_minutes: string;
+  keep_versions: string;
   github_token_set: boolean;
 };
 

@@ -27,6 +27,22 @@ CREATE TABLE IF NOT EXISTS repos (
     download_key TEXT NOT NULL DEFAULT '',
     updated_at REAL NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    download_key TEXT NOT NULL UNIQUE,
+    app_name TEXT NOT NULL DEFAULT '',
+    bundle_id TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    build TEXT NOT NULL DEFAULT '',
+    min_os TEXT NOT NULL DEFAULT '',
+    ipa_path TEXT NOT NULL DEFAULT '',
+    icon_path TEXT NOT NULL DEFAULT '',
+    ipa_size INTEGER NOT NULL DEFAULT 0,
+    ipa_date REAL NOT NULL DEFAULT 0,
+    UNIQUE(repo, ref)
+);
 """
 
 
@@ -38,6 +54,25 @@ def data_dir() -> Path:
     path = Path(os.getenv("DATA_DIR") or Path(db_path()).parent)
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def file_path(rel: str) -> Path:
+    """Resolve a DB-stored file path (relative to DATA_DIR) to an absolute path."""
+    p = Path(rel)
+    return p if p.is_absolute() else data_dir() / p
+
+
+def rel_path(p: str | None) -> str:
+    """Normalize a stored path to be relative to DATA_DIR (legacy rows held absolute paths)."""
+    if not p:
+        return ""
+    for prefix in ("ipas/", "icons/"):
+        idx = p.replace("\\", "/").find("/" + prefix)
+        if idx >= 0:
+            return p.replace("\\", "/")[idx + 1:]
+        if p.startswith(prefix):
+            return p
+    return p
 
 
 def get_conn() -> sqlite3.Connection:
@@ -52,6 +87,18 @@ def init_db() -> None:
     conn = get_conn()
     try:
         conn.executescript(SCHEMA)
+        # 兼容旧库：绝对路径改成相对 DATA_DIR，并把最新版本补进 versions 表
+        for r in conn.execute("SELECT * FROM repos").fetchall():
+            ipa, icon = rel_path(r["ipa_path"]), rel_path(r["icon_path"])
+            if ipa != r["ipa_path"] or icon != r["icon_path"]:
+                conn.execute("UPDATE repos SET ipa_path=?, icon_path=? WHERE id=?", (ipa, icon, r["id"]))
+            if r["last_ref"] and r["download_key"]:
+                conn.execute(
+                    "INSERT OR IGNORE INTO versions(repo, ref, download_key, app_name, bundle_id, version, build, "
+                    "min_os, ipa_path, icon_path, ipa_size, ipa_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (r["repo"], r["last_ref"], r["download_key"], r["app_name"], r["bundle_id"], r["version"],
+                     r["build"], r["min_os"], ipa, icon, r["ipa_size"], r["ipa_date"]),
+                )
         conn.commit()
     finally:
         conn.close()
@@ -97,3 +144,11 @@ def delete_setting(key: str) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def keep_versions() -> int:
+    try:
+        n = int(float(get_setting("keep_versions", "3") or 3))
+    except ValueError:
+        n = 3
+    return max(1, min(n, 50))

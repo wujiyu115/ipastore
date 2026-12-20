@@ -5,7 +5,7 @@ import threading
 import time
 from pathlib import Path
 
-from db import data_dir, get_conn, get_setting
+from db import data_dir, file_path, get_conn, get_setting, keep_versions
 from github import GitHub, fetch_ipa, newest_candidate
 from ipa import parse_ipa
 
@@ -28,13 +28,26 @@ def _update(repo: str, **fields) -> None:
         conn.close()
 
 
+def prune_versions(conn, repo: str, keep: int) -> None:
+    """Keep the newest `keep` versions of a repo, deleting older rows and their files."""
+    rows = conn.execute(
+        "SELECT id, ipa_path, icon_path FROM versions WHERE repo=? ORDER BY id DESC LIMIT -1 OFFSET ?",
+        (repo, keep),
+    ).fetchall()
+    for r in rows:
+        for field in ("ipa_path", "icon_path"):
+            if r[field]:
+                file_path(r[field]).unlink(missing_ok=True)
+        conn.execute("DELETE FROM versions WHERE id=?", (r["id"],))
+
+
 def sync_repo(row, gh=None) -> None:
     with _LOCK:
         _sync_repo(row, gh)
 
 
 def _sync_repo(row, gh=None) -> None:
-    """Check one repo for a newer .ipa and replace the stored copy when found."""
+    """Check one repo for a newer .ipa; store it as a new version and prune old ones."""
     repo = row["repo"]
     pattern = row["pattern"] or DEFAULT_PATTERN
     own = gh is None
@@ -46,41 +59,44 @@ def _sync_repo(row, gh=None) -> None:
         if not cand:
             _update(repo, last_error="没有可用的 .ipa 产物（构建未成功或 artifact 已过期），检查 pattern", checked_at=time.time())
             return
-        if cand["ref"] == row["last_ref"] and row["ipa_path"] and Path(row["ipa_path"]).exists():
+        if cand["ref"] == row["last_ref"] and row["ipa_path"] and file_path(row["ipa_path"]).exists():
             _update(repo, last_error="", checked_at=time.time())
             return
         shutil.rmtree(work, ignore_errors=True)
         ipa_file = fetch_ipa(gh, cand, work, pattern)
         meta = parse_ipa(ipa_file)
-        key = row["download_key"] or secrets.token_hex(16)
-        ipa_dir = data_dir() / "ipas" / slug(repo)
+        key = secrets.token_hex(16)
+        rel_dir = f"ipas/{slug(repo)}"
+        ipa_dir = data_dir() / rel_dir
         ipa_dir.mkdir(parents=True, exist_ok=True)
-        ipa_path = ipa_dir / f"{key}.ipa"
-        shutil.move(str(ipa_file), ipa_path)
-        icon_path = ""
+        ipa_rel = f"{rel_dir}/{key}.ipa"
+        shutil.move(str(ipa_file), data_dir() / ipa_rel)
+        icon_rel = ""
         if meta.get("icon"):
             icons = data_dir() / "icons"
             icons.mkdir(parents=True, exist_ok=True)
-            icon_path = str(icons / f"{key}.png")
-            Path(icon_path).write_bytes(meta["icon"])
+            icon_rel = f"icons/{key}.png"
+            (data_dir() / icon_rel).write_bytes(meta["icon"])
         now = time.time()
-        _update(
-            repo,
-            last_ref=cand["ref"],
-            last_error="",
-            checked_at=now,
-            bundle_id=meta["bundle_id"],
-            app_name=meta["name"],
-            version=meta["version"],
-            build=meta["build"],
-            min_os=meta["min_os"],
-            icon_path=icon_path,
-            ipa_path=str(ipa_path),
-            ipa_size=ipa_path.stat().st_size,
-            ipa_date=now,
-            download_key=key,
-            updated_at=now,
-        )
+        conn = get_conn()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO versions(repo, ref, download_key, app_name, bundle_id, version, build, "
+                "min_os, ipa_path, icon_path, ipa_size, ipa_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (repo, cand["ref"], key, meta["name"], meta["bundle_id"], meta["version"], meta["build"],
+                 meta["min_os"], ipa_rel, icon_rel, (data_dir() / ipa_rel).stat().st_size, now),
+            )
+            conn.execute(
+                "UPDATE repos SET last_ref=?, last_error='', checked_at=?, bundle_id=?, app_name=?, version=?, "
+                "build=?, min_os=?, icon_path=?, ipa_path=?, ipa_size=?, ipa_date=?, download_key=?, updated_at=? "
+                "WHERE repo=?",
+                (cand["ref"], now, meta["bundle_id"], meta["name"], meta["version"], meta["build"], meta["min_os"],
+                 icon_rel, ipa_rel, (data_dir() / ipa_rel).stat().st_size, now, key, now, repo),
+            )
+            prune_versions(conn, repo, keep_versions())
+            conn.commit()
+        finally:
+            conn.close()
     except Exception as e:  # noqa: BLE001 - any failure is surfaced in the admin UI
         _update(repo, last_error=str(e)[:300], checked_at=time.time())
     finally:

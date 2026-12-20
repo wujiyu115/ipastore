@@ -33,6 +33,7 @@ export default function App() {
         source_icon: s.source_icon,
         public_base_url: s.public_base_url,
         poll_minutes: s.poll_minutes,
+        keep_versions: s.keep_versions,
       });
     } catch (e) {
       setMessage(`加载失败：${(e as Error).message}`);
@@ -146,6 +147,9 @@ export default function App() {
               <div className="meta">
                 {r.bundle_id && <span>{r.bundle_id}</span>}
                 {r.ipa_size > 0 && <span>{fmtSize(r.ipa_size)}</span>}
+                {r.versions_count > 0 && (
+                  <span>保留 {r.versions_count} 个版本 · 共 {fmtSize(r.versions_size)}</span>
+                )}
                 <span>更新于 {fmtTime(r.ipa_date)}</span>
                 <span>检查于 {fmtTime(r.checked_at)}</span>
               </div>
@@ -247,6 +251,13 @@ export default function App() {
           value={form.poll_minutes || ""}
           placeholder="30"
           onChange={(e) => setForm({ ...form, poll_minutes: e.target.value })}
+        />
+        <label>每个仓库保留版本数（超出自动删旧文件，1 = 只留最新）</label>
+        <input
+          className="narrow"
+          value={form.keep_versions || ""}
+          placeholder="3"
+          onChange={(e) => setForm({ ...form, keep_versions: e.target.value })}
         />
         <div className="row">
           <button disabled={busy} onClick={saveSettings}>保存设置</button>
