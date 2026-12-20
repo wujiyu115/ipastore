@@ -1,6 +1,7 @@
 import asyncio
 import secrets
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from github import GitHub, fetch_ipa, newest_candidate
 from ipa import parse_ipa
 
 DEFAULT_PATTERN = "ipa,ios"
+# 轮询线程和手动刷新可能同时触发，串行化避免写同一个临时目录/覆盖文件
+_LOCK = threading.Lock()
 
 
 def slug(repo: str) -> str:
@@ -26,6 +29,11 @@ def _update(repo: str, **fields) -> None:
 
 
 def sync_repo(row, gh=None) -> None:
+    with _LOCK:
+        _sync_repo(row, gh)
+
+
+def _sync_repo(row, gh=None) -> None:
     """Check one repo for a newer .ipa and replace the stored copy when found."""
     repo = row["repo"]
     pattern = row["pattern"] or DEFAULT_PATTERN
@@ -36,7 +44,7 @@ def sync_repo(row, gh=None) -> None:
     try:
         cand = newest_candidate(gh, repo, pattern)
         if not cand:
-            _update(repo, last_error="没找到 .ipa 产物（检查 pattern 或构建是否成功）", checked_at=time.time())
+            _update(repo, last_error="没有可用的 .ipa 产物（构建未成功或 artifact 已过期），检查 pattern", checked_at=time.time())
             return
         if cand["ref"] == row["last_ref"] and row["ipa_path"] and Path(row["ipa_path"]).exists():
             _update(repo, last_error="", checked_at=time.time())
