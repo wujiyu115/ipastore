@@ -1,0 +1,13 @@
+services:
+  ipastore:
+    build: .
+    image: ghcr.io/wujiyu115/ipastore:latest
+    ports:
+      - "6101:6101"
+    environment:
+      - TZ=Asia/Shanghai
+      # 可选：设置后通过反向代理访问后台时需要 Basic Auth（用户名 admin）
+      # - IPASTORE_ADMIN_PASSWORD=change-me
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

@@ -1,0 +1,257 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, Repo, Settings } from "./api";
+
+function fmtTime(ts: number): string {
+  if (!ts) return "从未";
+  return new Date(ts * 1000).toLocaleString();
+}
+
+function fmtSize(bytes: number): string {
+  if (!bytes) return "-";
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+export default function App() {
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [repoInput, setRepoInput] = useState("");
+  const [patternInput, setPatternInput] = useState("ipa,ios");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [tokenInput, setTokenInput] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const [r, s] = await Promise.all([api.repos(), api.settings()]);
+      setRepos(r);
+      setSettings(s);
+      setForm({
+        source_name: s.source_name,
+        source_identifier: s.source_identifier,
+        source_message: s.source_message,
+        source_icon: s.source_icon,
+        public_base_url: s.public_base_url,
+        poll_minutes: s.poll_minutes,
+      });
+    } catch (e) {
+      setMessage(`加载失败：${(e as Error).message}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const run = async (fn: () => Promise<void>, ok?: string) => {
+    setBusy(true);
+    setMessage("");
+    try {
+      await fn();
+      if (ok) setMessage(ok);
+    } catch (e) {
+      setMessage(`失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sourceUrl = `${(form.public_base_url || location.origin).replace(/\/+$/, "")}/source.json`;
+  const encoded = encodeURIComponent(sourceUrl);
+
+  const addRepo = () =>
+    run(async () => {
+      if (!repoInput.trim()) throw new Error("请输入 owner/repo");
+      await api.addRepo(repoInput.trim(), patternInput.trim());
+      setRepoInput("");
+      await load();
+    }, "已添加，点击「刷新」拉取最新 IPA");
+
+  const refreshRepo = (id: number) =>
+    run(async () => {
+      await api.refreshRepo(id);
+      await load();
+    });
+
+  const refreshAll = () =>
+    run(async () => {
+      await api.refreshAll();
+      await load();
+    }, "全部刷新完成");
+
+  const saveSettings = () =>
+    run(async () => {
+      const payload: Record<string, unknown> = { ...form };
+      if (tokenInput.trim()) payload.github_token = tokenInput.trim();
+      const s = await api.saveSettings(payload);
+      setSettings(s);
+      setTokenInput("");
+      await load();
+    }, "设置已保存");
+
+  return (
+    <div className="wrap">
+      <header>
+        <h1>IPA 源监控</h1>
+        <p className="sub">自动监听 GitHub 构建产物，生成轻松签 / 全能签可用的软件源</p>
+      </header>
+
+      {message && <div className="notice">{message}</div>}
+
+      <section className="card">
+        <h2>源地址</h2>
+        <div className="row">
+          <input readOnly value={sourceUrl} onFocus={(e) => e.currentTarget.select()} />
+          <button onClick={() => navigator.clipboard?.writeText(sourceUrl)}>复制</button>
+        </div>
+        <div className="links">
+          <a href={`esign://addsource?url=${encoded}`}>添加到轻松签</a>
+          <a href={`nsk-sign://addsource?url=${encoded}`}>添加到全能签</a>
+          <a href={`wnq-signtool://addsource?url=${encoded}`}>添加到全能签(备用)</a>
+          <a href="/source.json" target="_blank" rel="noreferrer">查看 JSON</a>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>监听项目</h2>
+        <div className="row">
+          <input
+            placeholder="owner/repo，例如 wujiyu115/TrailNex"
+            value={repoInput}
+            onChange={(e) => setRepoInput(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && addRepo()}
+          />
+          <input
+            className="narrow"
+            placeholder="产物匹配 ipa,ios"
+            value={patternInput}
+            onChange={(e) => setPatternInput(e.target.value)}
+          />
+          <button disabled={busy} onClick={addRepo}>添加</button>
+          <button disabled={busy} onClick={refreshAll}>全部刷新</button>
+        </div>
+        {repos.length === 0 && <p className="empty">还没有监听项目</p>}
+        {repos.map((r) => (
+          <div className="repo" key={r.id}>
+            <div className="repo-main">
+              <div className="repo-title">
+                <a href={`https://github.com/${r.repo}`} target="_blank" rel="noreferrer">{r.repo}</a>
+                {r.app_name && (
+                  <span className="tag">
+                    {r.app_name} {r.version}{r.build ? ` (${r.build})` : ""}
+                  </span>
+                )}
+                {!r.enabled && <span className="tag off">已停用</span>}
+              </div>
+              <div className="meta">
+                {r.bundle_id && <span>{r.bundle_id}</span>}
+                {r.ipa_size > 0 && <span>{fmtSize(r.ipa_size)}</span>}
+                <span>更新于 {fmtTime(r.ipa_date)}</span>
+                <span>检查于 {fmtTime(r.checked_at)}</span>
+              </div>
+              {r.last_error && <div className="error">{r.last_error}</div>}
+            </div>
+            <div className="repo-actions">
+              <input
+                className="narrow"
+                title="产物名称匹配，逗号分隔"
+                defaultValue={r.pattern}
+                onBlur={(e) =>
+                  e.target.value !== r.pattern &&
+                  run(async () => {
+                    await api.updateRepo(r.id, { pattern: e.target.value });
+                    await load();
+                  })
+                }
+              />
+              <button disabled={busy} onClick={() => refreshRepo(r.id)}>刷新</button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await api.updateRepo(r.id, { enabled: r.enabled ? 0 : 1 });
+                    await load();
+                  })
+                }
+              >
+                {r.enabled ? "停用" : "启用"}
+              </button>
+              <button
+                className="danger"
+                disabled={busy}
+                onClick={() => run(async () => {
+                  await api.deleteRepo(r.id);
+                  await load();
+                })}
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        ))}
+      </section>
+
+      <section className="card">
+        <h2>设置</h2>
+        <label>GitHub Token（私有项目必填，公开项目可留空）</label>
+        <div className="row">
+          <input
+            type="password"
+            placeholder={settings?.github_token_set ? "已设置，留空则不修改" : "ghp_... 或 github_pat_..."}
+            value={tokenInput}
+            onChange={(e) => setTokenInput(e.target.value)}
+          />
+          {settings?.github_token_set && (
+            <button
+              className="danger"
+              disabled={busy}
+              onClick={() => run(async () => {
+                const s = await api.saveSettings({ clear_github_token: true });
+                setSettings(s);
+              }, "Token 已清除")}
+            >
+              清除 Token
+            </button>
+          )}
+        </div>
+        <label>源名称</label>
+        <input
+          value={form.source_name || ""}
+          onChange={(e) => setForm({ ...form, source_name: e.target.value })}
+        />
+        <label>源标识（identifier）</label>
+        <input
+          value={form.source_identifier || ""}
+          onChange={(e) => setForm({ ...form, source_identifier: e.target.value })}
+        />
+        <label>源公告（message）</label>
+        <textarea
+          rows={2}
+          value={form.source_message || ""}
+          onChange={(e) => setForm({ ...form, source_message: e.target.value })}
+        />
+        <label>源图标 URL</label>
+        <input
+          value={form.source_icon || ""}
+          onChange={(e) => setForm({ ...form, source_icon: e.target.value })}
+        />
+        <label>对外源地址（public base URL，留空用当前访问地址）</label>
+        <input
+          placeholder="https://ipastore.caddy.bestnewbee.com"
+          value={form.public_base_url || ""}
+          onChange={(e) => setForm({ ...form, public_base_url: e.target.value })}
+        />
+        <label>轮询间隔（分钟）</label>
+        <input
+          className="narrow"
+          value={form.poll_minutes || ""}
+          placeholder="30"
+          onChange={(e) => setForm({ ...form, poll_minutes: e.target.value })}
+        />
+        <div className="row">
+          <button disabled={busy} onClick={saveSettings}>保存设置</button>
+        </div>
+      </section>
+    </div>
+  );
+}
