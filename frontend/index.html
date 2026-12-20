@@ -6,6 +6,10 @@
     <title>IPA 源监控</title>
   </head>
   <body>
+    <script>
+      const t = localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+      document.documentElement.dataset.theme = t;
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

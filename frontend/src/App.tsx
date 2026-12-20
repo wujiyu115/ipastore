@@ -12,6 +12,11 @@ function fmtSize(bytes: number): string {
 }
 
 export default function App() {
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    const saved = localStorage.getItem("theme");
+    if (saved === "light" || saved === "dark") return saved;
+    return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  });
   const [repos, setRepos] = useState<Repo[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [repoInput, setRepoInput] = useState("");
@@ -39,6 +44,11 @@ export default function App() {
       setMessage(`加载失败：${(e as Error).message}`);
     }
   }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("theme", theme);
+  }, [theme]);
 
   useEffect(() => {
     load();
@@ -93,8 +103,13 @@ export default function App() {
   return (
     <div className="wrap">
       <header>
-        <h1>IPA 源监控</h1>
-        <p className="sub">自动监听 GitHub 构建产物，生成轻松签 / 全能签可用的软件源</p>
+        <div>
+          <h1>IPA 源监控</h1>
+          <p className="sub">自动监听 GitHub 构建产物，生成轻松签 / 全能签可用的软件源</p>
+        </div>
+        <button className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+          {theme === "dark" ? "浅色" : "深色"}
+        </button>
       </header>
 
       {message && <div className="notice">{message}</div>}
