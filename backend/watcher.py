@@ -43,7 +43,14 @@ def prune_versions(conn, repo: str, keep: int) -> None:
 
 def sync_repo(row, gh=None) -> None:
     with _LOCK:
-        _sync_repo(row, gh)
+        # A manual refresh may have stored this artifact while the poll was queued.
+        conn = get_conn()
+        try:
+            current = conn.execute("SELECT * FROM repos WHERE id=?", (row["id"],)).fetchone()
+        finally:
+            conn.close()
+        if current:
+            _sync_repo(current, gh)
 
 
 def _sync_repo(row, gh=None) -> None:
@@ -110,7 +117,7 @@ def _sync_repo(row, gh=None) -> None:
 def sync_all() -> None:
     conn = get_conn()
     try:
-        rows = conn.execute("SELECT * FROM repos WHERE enabled=1 ORDER BY id").fetchall()
+        rows = conn.execute("SELECT id FROM repos WHERE enabled=1 ORDER BY id").fetchall()
     finally:
         conn.close()
     if not rows:

@@ -95,10 +95,11 @@ def test_sync_repo_stores_ipa_and_metadata(env):
 
 def test_sync_repo_skips_unchanged_ref(env):
     gh = SyncGH(_artifact_zip(env))
-    watcher.sync_repo(_row(), gh=gh)
+    queued = _row()
+    watcher.sync_repo(queued, gh=gh)
     assert len(gh.calls) == 3
     gh.calls.clear()
-    watcher.sync_repo(_row(), gh=gh)
+    watcher.sync_repo(queued, gh=gh)
     assert len(gh.calls) == 2
     assert gh.download_calls == 1
     assert len(_versions()) == 1
