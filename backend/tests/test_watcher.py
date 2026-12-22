@@ -5,7 +5,7 @@ import pytest
 
 import db
 import watcher
-from github import GitHubError
+from github import GitHubError, GitHubRateLimit
 from helpers import make_ipa
 
 
@@ -102,6 +102,37 @@ def test_sync_repo_skips_unchanged_ref(env):
     assert len(gh.calls) == 2
     assert gh.download_calls == 1
     assert len(_versions()) == 1
+
+
+def test_poll_one_staggers_enabled_repos_and_accounts_for_sync_time(env, monkeypatch):
+    conn = db.get_conn()
+    conn.execute("INSERT INTO repos(repo, enabled) VALUES ('me/off', 0)")
+    conn.executemany("INSERT INTO repos(repo) VALUES (?)", [(f"me/{n}",) for n in range(9)])
+    conn.commit()
+    conn.close()
+    calls = []
+
+    def sync(row):
+        calls.append(row["repo"])
+        watcher._update(row["repo"], checked_at=100)
+
+    monkeypatch.setattr(watcher, "sync_repo", sync)
+    monkeypatch.setattr(watcher.time, "monotonic", iter([10, 12, 190, 195]).__next__)
+    assert watcher.poll_one() == 178
+    assert calls == ["me/app"]
+    assert watcher.poll_one() == 175
+    assert calls == ["me/app", "me/0"]
+
+
+def test_rate_limit_keeps_repo_due_for_retry(env):
+    class LimitedGH:
+        def get(self, path):
+            raise GitHubRateLimit(120)
+
+    with pytest.raises(GitHubRateLimit):
+        watcher.sync_repo(_row(), gh=LimitedGH())
+    assert _row()["checked_at"] == 0
+    assert _row()["last_error"] == ""
 
 
 def test_sync_all_reuses_and_closes_one_client(env, monkeypatch):

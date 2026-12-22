@@ -1,4 +1,6 @@
+import math
 import shutil
+import time
 import zipfile
 from pathlib import Path
 
@@ -10,6 +12,46 @@ UA = "ipastore/1.0"
 
 class GitHubError(Exception):
     pass
+
+
+class GitHubRateLimit(GitHubError):
+    def __init__(self, seconds: int):
+        self.seconds = seconds
+        super().__init__(f"GitHub 请求额度不足或暂时限流，请 {seconds} 秒后重试")
+
+
+# Scheduled and manual syncs use the same token and are serialized by watcher._LOCK.
+_resume_at = 0.0
+_next_request = 0.0
+
+
+def _pace(request: httpx.Request) -> None:
+    global _next_request
+    if request.url.host != "api.github.com":
+        return
+    remaining = math.ceil(_resume_at - time.time())
+    if remaining > 0:
+        raise GitHubRateLimit(remaining)
+    delay = _next_request - time.monotonic()
+    if delay > 0:
+        time.sleep(delay)
+    _next_request = time.monotonic() + 1
+
+
+def _check_quota(response: httpx.Response) -> None:
+    global _resume_at
+    if response.request.url.host != "api.github.com":
+        return
+    headers = response.headers
+    now = time.time()
+    if int(headers.get("x-ratelimit-remaining", 100)) <= 5:
+        _resume_at = max(_resume_at, int(headers.get("x-ratelimit-reset", 0)) + 1)
+    if response.status_code not in (403, 429):
+        return
+    if response.status_code == 429 or "retry-after" in headers or b"rate limit" in response.read().lower():
+        _resume_at = max(_resume_at, now + int(headers.get("retry-after", 60)))
+    if _resume_at > now:
+        raise GitHubRateLimit(math.ceil(_resume_at - now))
 
 
 def match_pattern(name: str, pattern: str) -> bool:
@@ -25,7 +67,10 @@ class GitHub:
         headers = {"User-Agent": UA, "Accept": "application/vnd.github+json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        self._client = httpx.Client(timeout=120, follow_redirects=True, headers=headers, transport=transport)
+        self._client = httpx.Client(
+            timeout=120, follow_redirects=True, headers=headers, transport=transport,
+            event_hooks={"request": [_pace], "response": [_check_quota]},
+        )
 
     def close(self) -> None:
         self._client.close()

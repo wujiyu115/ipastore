@@ -84,6 +84,21 @@ def test_settings_hides_token(tmp_path, monkeypatch):
     assert r.json()["github_token_set"] is False
 
 
+def test_manual_refresh_reports_rate_limit(tmp_path, monkeypatch):
+    import watcher
+    from github import GitHubRateLimit
+
+    def limited():
+        raise GitHubRateLimit(90)
+
+    c = _client(tmp_path, monkeypatch)
+    monkeypatch.setattr(watcher, "sync_all", limited)
+    result = c.post("/api/refresh")
+    assert result.status_code == 429
+    assert result.headers["Retry-After"] == "90"
+    assert "90 秒" in result.json()["detail"]
+
+
 def test_refresh_without_repo_404(tmp_path, monkeypatch):
     c = _client(tmp_path, monkeypatch)
     assert c.post("/api/repos/999/refresh").status_code == 404

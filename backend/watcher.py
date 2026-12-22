@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from db import data_dir, file_path, get_conn, get_setting, keep_versions
-from github import GitHub, fetch_ipa, newest_candidate
+from github import GitHub, GitHubRateLimit, fetch_ipa, newest_candidate
 from ipa import parse_ipa
 
 DEFAULT_PATTERN = "ipa,ios"
@@ -97,6 +97,8 @@ def _sync_repo(row, gh=None) -> None:
             conn.commit()
         finally:
             conn.close()
+    except GitHubRateLimit:
+        raise  # Leave checked_at unchanged so this repo is retried after the cooldown.
     except Exception as e:  # noqa: BLE001 - any failure is surfaced in the admin UI
         _update(repo, last_error=str(e)[:300], checked_at=time.time())
     finally:
@@ -121,14 +123,34 @@ def sync_all() -> None:
         gh.close()
 
 
+def poll_one() -> float:
+    """Sync the least recently checked repo and return the delay until the next slot."""
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT *, COUNT(*) OVER () AS enabled_count FROM repos WHERE enabled=1 "
+            "ORDER BY checked_at, id LIMIT 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return 60
+    try:
+        minutes = float(get_setting("poll_minutes", "30") or 30)
+    except ValueError:
+        minutes = 30
+    interval = max(60.0, minutes * 60) / row["enabled_count"]
+    start = time.monotonic()
+    sync_repo(row)
+    return max(1.0, interval - (time.monotonic() - start))
+
+
 async def watch_loop() -> None:
     while True:
         try:
-            await asyncio.to_thread(sync_all)
+            delay = await asyncio.to_thread(poll_one)
+        except GitHubRateLimit as e:
+            delay = e.seconds
         except Exception:  # noqa: BLE001 - keep the loop alive
-            pass
-        try:
-            minutes = float(get_setting("poll_minutes", "30") or 30)
-        except ValueError:
-            minutes = 30
-        await asyncio.sleep(max(60.0, minutes * 60))
+            delay = 60
+        await asyncio.sleep(delay)

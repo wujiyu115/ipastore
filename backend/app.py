@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 import db
 import source
 import watcher
+from github import GitHubRateLimit
 
 _basic = HTTPBasic(auto_error=False)
 SETTING_KEYS = (
@@ -109,6 +110,10 @@ def create_app() -> FastAPI:
         allow_methods=["*"], allow_headers=["*"])
     app.state.admin_password = os.getenv("IPASTORE_ADMIN_PASSWORD") or db.get_or_create_setting(
         "admin_password", secrets.token_urlsafe(18))
+
+    @app.exception_handler(GitHubRateLimit)
+    async def rate_limited(request: Request, exc: GitHubRateLimit):
+        return JSONResponse({"detail": str(exc)}, status_code=429, headers={"Retry-After": str(exc.seconds)})
 
     @app.get("/healthz")
     def health():

@@ -1,9 +1,11 @@
 import io
 import zipfile
 
+import httpx
 import pytest
 
-from github import GitHubError, fetch_ipa, match_pattern, newest_candidate
+import github
+from github import GitHub, GitHubError, GitHubRateLimit, fetch_ipa, match_pattern, newest_candidate
 
 
 RELEASES = "/repos/me/app/releases?per_page=5"
@@ -33,6 +35,54 @@ def artifact(art_id, run_id, name="App-iOS", expired=False):
 
 def release(updated_at):
     return {"assets": [{"id": 1, "name": "app.ipa", "url": "https://api/assets/1", "updated_at": updated_at}]}
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    from types import SimpleNamespace
+
+    sleeps = []
+    monkeypatch.setattr(github, "_resume_at", 0)
+    monkeypatch.setattr(github, "_next_request", 0)
+    monkeypatch.setattr(github, "time", SimpleNamespace(time=lambda: 1000, monotonic=lambda: 10, sleep=sleeps.append))
+    return sleeps
+
+
+def test_pace_across_clients_and_stop_before_quota_runs_out(clock):
+    responses = iter([
+        httpx.Response(200, json=[]),
+        httpx.Response(200, json=[], headers={"X-RateLimit-Remaining": "5", "X-RateLimit-Reset": "1120"}),
+    ])
+    transport = httpx.MockTransport(lambda request: next(responses))
+    first = GitHub(transport=transport)
+    second = GitHub(transport=transport)
+    try:
+        first.get("/first")
+        second.get("/second")
+        assert clock == [1]
+        with pytest.raises(GitHubRateLimit) as error:
+            first.get("/blocked")
+        assert error.value.seconds == 121
+    finally:
+        first.close()
+        second.close()
+
+
+@pytest.mark.parametrize("status,headers,message,wait", [
+    (429, {"Retry-After": "90"}, "slow down", 90),
+    (403, {}, "secondary rate limit", 60),
+    (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1500"}, "API rate limit exceeded", 501),
+])
+def test_rate_limit_pauses_further_requests(clock, status, headers, message, wait):
+    responses = iter([httpx.Response(status, headers=headers, json={"message": message})])
+    gh = GitHub(transport=httpx.MockTransport(lambda request: next(responses)))
+    try:
+        for _ in range(2):
+            with pytest.raises(GitHubRateLimit) as error:
+                gh.get("/repos/me/app/actions/artifacts")
+            assert error.value.seconds == wait
+    finally:
+        gh.close()
 
 
 def test_match_pattern_any_value():
