@@ -19,7 +19,9 @@ class FakeGH:
         self.downloads = downloads or {}
         self.calls = []
 
-    def get(self, path):
+    credential = b"fake-test"
+
+    def get(self, path, cache=None):
         self.calls.append(path)
         return self.routes[path]
 
@@ -42,6 +44,7 @@ def clock(monkeypatch):
     from types import SimpleNamespace
 
     sleeps = []
+    github._repo_cache.cache_clear()
     monkeypatch.setattr(github, "_resume_at", 0)
     monkeypatch.setattr(github, "_next_request", 0)
     monkeypatch.setattr(github, "time", SimpleNamespace(time=lambda: 1000, monotonic=lambda: 10, sleep=sleeps.append))
@@ -81,6 +84,61 @@ def test_rate_limit_pauses_further_requests(clock, status, headers, message, wai
             with pytest.raises(GitHubRateLimit) as error:
                 gh.get("/repos/me/app/actions/artifacts")
             assert error.value.seconds == wait
+    finally:
+        gh.close()
+
+
+def test_unchanged_lists_skip_deeper_pages_across_clients(clock, monkeypatch):
+    calls = []
+    pages = {
+        RELEASES: [],
+        ARTIFACTS + "1": {"total_count": 101, "artifacts": [artifact(i, i, "apk") for i in range(100)]},
+        ARTIFACTS + "2": {"total_count": 101, "artifacts": [dict(artifact(1, 1), expires_at="2030-01-01T00:00:00Z")]},
+        RUN + "1": {"conclusion": "success"},
+    }
+
+    def respond(request):
+        path = request.url.raw_path.decode()
+        calls.append((path, request.headers.get("If-None-Match")))
+        if calls[-1][1] == '"v1"':
+            return httpx.Response(304)
+        return httpx.Response(200, json=pages[path], headers={"ETag": '"v1"'})
+
+    def poll(token, pattern):
+        calls.clear()
+        gh = GitHub(token, httpx.MockTransport(respond))
+        try:
+            return newest_candidate(gh, "me/app", pattern)
+        finally:
+            gh.close()
+
+    assert poll("first", "ios")["ref"] == "artifact:1"
+    assert len(calls) == 4
+    assert poll("first", "ios")["ref"] == "artifact:1"
+    assert calls == [(RELEASES, '"v1"'), (ARTIFACTS + "1", '"v1"')]
+    monkeypatch.setattr(github.time, "time", lambda: 1000 + github.SCAN_CACHE_SECONDS)
+    assert poll("first", "ios")["ref"] == "artifact:1"
+    assert (ARTIFACTS + "2", None) in calls
+    assert poll("first", "other") is None
+    assert calls[-1] == (ARTIFACTS + "2", None)
+    assert poll("second", "ios")["ref"] == "artifact:1"
+    assert all(etag is None for _, etag in calls)
+
+
+def test_unchanged_lists_recheck_pending_run_and_notice_new_artifact(clock):
+    responses = iter([
+        httpx.Response(200, json=[], headers={"ETag": "r"}),
+        httpx.Response(200, json={"artifacts": [artifact(1, 1)]}, headers={"ETag": "a"}),
+        httpx.Response(200, json={"conclusion": None}),
+        httpx.Response(304), httpx.Response(304), httpx.Response(200, json={"conclusion": "success"}),
+        httpx.Response(304), httpx.Response(200, json={"artifacts": [artifact(2, 2)]}, headers={"ETag": "b"}),
+        httpx.Response(200, json={"conclusion": "success"}),
+    ])
+    gh = GitHub(transport=httpx.MockTransport(lambda request: next(responses)))
+    try:
+        assert newest_candidate(gh, "me/app", "ios") is None
+        assert newest_candidate(gh, "me/app", "ios")["ref"] == "artifact:1"
+        assert newest_candidate(gh, "me/app", "ios")["ref"] == "artifact:2"
     finally:
         gh.close()
 

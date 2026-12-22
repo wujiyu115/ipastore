@@ -47,7 +47,9 @@ class SyncGH:
         self.download_calls = 0
         self.calls = []
 
-    def get(self, path):
+    credential = b"sync-test"
+
+    def get(self, path, cache=None):
         self.calls.append(path)
         if "/releases" in path:
             return []
@@ -127,7 +129,9 @@ def test_poll_one_staggers_enabled_repos_and_accounts_for_sync_time(env, monkeyp
 
 def test_rate_limit_keeps_repo_due_for_retry(env):
     class LimitedGH:
-        def get(self, path):
+        credential = b"limited-test"
+
+        def get(self, path, cache=None):
             raise GitHubRateLimit(120)
 
     with pytest.raises(GitHubRateLimit):
@@ -144,12 +148,14 @@ def test_sync_all_reuses_and_closes_one_client(env, monkeypatch):
     clients = []
 
     class EmptyGH:
+        credential = b"empty-test"
+
         def __init__(self, token):
             clients.append(self)
             self.calls = []
             self.closed = False
 
-        def get(self, path):
+        def get(self, path, cache=None):
             assert not self.closed
             self.calls.append(path)
             return [] if "/releases?" in path else {"artifacts": []}
@@ -166,7 +172,9 @@ def test_sync_all_reuses_and_closes_one_client(env, monkeypatch):
 
 def test_sync_repo_records_error(env):
     class BrokenGH:
-        def get(self, path):
+        credential = b"error-test"
+
+        def get(self, path, cache=None):
             raise GitHubError("GitHub API 404: Not Found")
 
     watcher.sync_repo(_row(), gh=BrokenGH())

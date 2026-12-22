@@ -1,13 +1,17 @@
+import hashlib
 import math
 import shutil
 import time
 import zipfile
+from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 import httpx
 
 API = "https://api.github.com"
 UA = "ipastore/1.0"
+SCAN_CACHE_SECONDS = 6 * 60 * 60
 
 
 class GitHubError(Exception):
@@ -62,8 +66,14 @@ def match_pattern(name: str, pattern: str) -> bool:
     return any(p in low for p in pats)
 
 
+@lru_cache(maxsize=64)
+def _repo_cache(credential: bytes, repo: str) -> dict:
+    return {"releases": {}, "artifacts": {}}
+
+
 class GitHub:
     def __init__(self, token: str = "", transport: httpx.BaseTransport | None = None):
+        self.credential = hashlib.sha256(token.encode()).digest()
         headers = {"User-Agent": UA, "Accept": "application/vnd.github+json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -75,16 +85,23 @@ class GitHub:
     def close(self) -> None:
         self._client.close()
 
-    def get(self, url_or_path: str):
+    def get(self, url_or_path: str, cache=None):
         url = url_or_path if url_or_path.startswith("http") else API + url_or_path
-        r = self._client.get(url)
+        headers = {"If-None-Match": cache["etag"]} if cache and cache.get("etag") else {}
+        r = self._client.get(url, headers=headers)
+        if r.status_code == 304 and headers:
+            return cache["body"]
         if r.status_code >= 400:
             try:
                 msg = r.json().get("message", "")
             except Exception:  # noqa: BLE001
                 msg = r.text[:200]
             raise GitHubError(f"GitHub API {r.status_code}: {msg}")
-        return r.json()
+        body = r.json()
+        if cache is not None:
+            cache.clear()
+            cache.update(etag=r.headers.get("etag"), body=body)
+        return body
 
     def download(self, url: str, dest: Path, accept: str = "") -> None:
         headers = {"Accept": accept} if accept else {}
@@ -99,8 +116,9 @@ class GitHub:
 
 def newest_candidate(gh, repo: str, pattern: str, last_ref: str = "") -> dict | None:
     """Newest matching release asset or artifact from a successful run."""
+    cache = _repo_cache(gh.credential, repo)
     best: dict | None = None
-    for rel in gh.get(f"/repos/{repo}/releases?per_page=5"):
+    for rel in gh.get(f"/repos/{repo}/releases?per_page=5", cache["releases"]):
         for asset in rel.get("assets", []):
             name = asset.get("name") or ""
             if not name.lower().endswith(".ipa") or not match_pattern(name, pattern):
@@ -115,15 +133,32 @@ def newest_candidate(gh, repo: str, pattern: str, last_ref: str = "") -> dict | 
             if best is None or cand["time"] > best["time"]:
                 best = cand
 
-    # Repository artifacts are newest first. Cleanup runs don't produce artifacts.
+    first = cache["artifacts"]
+    path = f"/repos/{repo}/actions/artifacts?per_page=100&page="
+    data = gh.get(path + "1", first)
+    # A new first page clears the memo. Recheck deeper pages periodically even on 304.
+    key = (pattern, best and best["ref"], best and best["time"])
+    if first.get("key") == key and time.time() < first["until"]:
+        return first["candidate"]
+    first.pop("key", None)
+
     page = 1
     skipped_runs = set()
+    pending = False
+
+    def remember(candidate, expires_at=None):
+        if first.get("etag") and not pending and (page > 1 or skipped_runs):
+            until = time.time() + SCAN_CACHE_SECONDS
+            if expires_at:
+                until = min(until, datetime.fromisoformat(expires_at).timestamp())
+            first.update(key=key, candidate=candidate, until=until)
+        return candidate
+
     while True:
-        data = gh.get(f"/repos/{repo}/actions/artifacts?per_page=100&page={page}")
         artifacts = data["artifacts"]
         for art in artifacts:
             if best and art["created_at"] <= best["time"]:
-                return best
+                return remember(best)
             if art.get("expired") or not match_pattern(art["name"], pattern):
                 continue
             ref = f"artifact:{art['id']}"
@@ -133,18 +168,21 @@ def newest_candidate(gh, repo: str, pattern: str, last_ref: str = "") -> dict | 
                     continue
                 run = gh.get(f"/repos/{repo}/actions/runs/{run_id}")
                 if run.get("conclusion") != "success":
+                    pending |= not run.get("conclusion")
                     skipped_runs.add(run_id)
                     continue
-            return {
+            candidate = {
                 "kind": "artifact",
                 "ref": ref,
                 "time": art["created_at"],
                 "url": art["archive_download_url"],
                 "name": art["name"],
             }
+            return remember(candidate, art.get("expires_at"))
         if len(artifacts) < 100 or page * 100 >= data["total_count"]:
-            return best
+            return remember(best)
         page += 1
+        data = gh.get(path + str(page))
 
 
 def fetch_ipa(gh, cand: dict, work_dir: Path, pattern: str) -> Path:
