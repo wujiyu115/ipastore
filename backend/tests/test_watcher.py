@@ -45,14 +45,17 @@ class SyncGH:
         self.ts = ts
         self.artifact_id = artifact_id
         self.download_calls = 0
+        self.calls = []
 
     def get(self, path):
+        self.calls.append(path)
         if "/releases" in path:
             return []
-        if "/actions/runs?" in path:
-            return {"workflow_runs": [{"id": 1, "updated_at": self.ts}]}
-        if "/artifacts" in path:
+        if path.endswith("/actions/runs/1"):
+            return {"conclusion": "success"}
+        if "/actions/artifacts?" in path:
             return {"artifacts": [{"id": self.artifact_id, "name": "App-iOS", "expired": False,
+                                   "workflow_run": {"id": 1},
                                    "created_at": self.ts,
                                    "archive_download_url": f"https://api/zip/{self.artifact_id}"}]}
         raise AssertionError(path)
@@ -93,9 +96,40 @@ def test_sync_repo_stores_ipa_and_metadata(env):
 def test_sync_repo_skips_unchanged_ref(env):
     gh = SyncGH(_artifact_zip(env))
     watcher.sync_repo(_row(), gh=gh)
+    assert len(gh.calls) == 3
+    gh.calls.clear()
     watcher.sync_repo(_row(), gh=gh)
+    assert len(gh.calls) == 2
     assert gh.download_calls == 1
     assert len(_versions()) == 1
+
+
+def test_sync_all_reuses_and_closes_one_client(env, monkeypatch):
+    conn = db.get_conn()
+    conn.execute("INSERT INTO repos(repo) VALUES ('me/second')")
+    conn.commit()
+    conn.close()
+    clients = []
+
+    class EmptyGH:
+        def __init__(self, token):
+            clients.append(self)
+            self.calls = []
+            self.closed = False
+
+        def get(self, path):
+            assert not self.closed
+            self.calls.append(path)
+            return [] if "/releases?" in path else {"artifacts": []}
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(watcher, "GitHub", EmptyGH)
+    watcher.sync_all()
+    assert len(clients) == 1
+    assert len(clients[0].calls) == 4
+    assert clients[0].closed
 
 
 def test_sync_repo_records_error(env):

@@ -52,8 +52,8 @@ class GitHub:
                     f.write(chunk)
 
 
-def newest_candidate(gh, repo: str, pattern: str) -> dict | None:
-    """Newest .ipa release asset or Actions artifact of a repo, newest first by time."""
+def newest_candidate(gh, repo: str, pattern: str, last_ref: str = "") -> dict | None:
+    """Newest matching release asset or artifact from a successful run."""
     best: dict | None = None
     for rel in gh.get(f"/repos/{repo}/releases?per_page=5"):
         for asset in rel.get("assets", []):
@@ -69,27 +69,37 @@ def newest_candidate(gh, repo: str, pattern: str) -> dict | None:
             }
             if best is None or cand["time"] > best["time"]:
                 best = cand
-    runs = gh.get(f"/repos/{repo}/actions/runs?status=success&per_page=8").get("workflow_runs", [])
-    for run in runs:
-        run_time = run.get("updated_at") or run.get("created_at") or ""
-        if best and run_time <= best["time"]:
-            break
-        arts = gh.get(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=30").get("artifacts", [])
-        matched = [a for a in arts if not a.get("expired") and match_pattern(a.get("name") or "", pattern)]
-        if not matched:
-            continue
-        art = max(matched, key=lambda x: x.get("created_at") or "")
-        cand = {
-            "kind": "artifact",
-            "ref": f"artifact:{art['id']}",
-            "time": art.get("created_at") or run_time,
-            "url": art["archive_download_url"],
-            "name": art.get("name") or "",
-        }
-        if best is None or cand["time"] > best["time"]:
-            best = cand
-        break
-    return best
+
+    # Repository artifacts are newest first. Cleanup runs don't produce artifacts.
+    page = 1
+    skipped_runs = set()
+    while True:
+        data = gh.get(f"/repos/{repo}/actions/artifacts?per_page=100&page={page}")
+        artifacts = data["artifacts"]
+        for art in artifacts:
+            if best and art["created_at"] <= best["time"]:
+                return best
+            if art.get("expired") or not match_pattern(art["name"], pattern):
+                continue
+            ref = f"artifact:{art['id']}"
+            if ref != last_ref:
+                run_id = (art.get("workflow_run") or {}).get("id")
+                if not run_id or run_id in skipped_runs:
+                    continue
+                run = gh.get(f"/repos/{repo}/actions/runs/{run_id}")
+                if run.get("conclusion") != "success":
+                    skipped_runs.add(run_id)
+                    continue
+            return {
+                "kind": "artifact",
+                "ref": ref,
+                "time": art["created_at"],
+                "url": art["archive_download_url"],
+                "name": art["name"],
+            }
+        if len(artifacts) < 100 or page * 100 >= data["total_count"]:
+            return best
+        page += 1
 
 
 def fetch_ipa(gh, cand: dict, work_dir: Path, pattern: str) -> Path:

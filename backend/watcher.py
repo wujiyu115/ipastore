@@ -55,7 +55,7 @@ def _sync_repo(row, gh=None) -> None:
         gh = GitHub(get_setting("github_token"))
     work = data_dir() / "tmp" / slug(repo)
     try:
-        cand = newest_candidate(gh, repo, pattern)
+        cand = newest_candidate(gh, repo, pattern, row["last_ref"])
         if not cand:
             _update(repo, last_error="没有可用的 .ipa 产物（构建未成功或 artifact 已过期），检查 pattern", checked_at=time.time())
             return
@@ -111,8 +111,14 @@ def sync_all() -> None:
         rows = conn.execute("SELECT * FROM repos WHERE enabled=1 ORDER BY id").fetchall()
     finally:
         conn.close()
-    for row in rows:
-        sync_repo(row)
+    if not rows:
+        return
+    gh = GitHub(get_setting("github_token"))
+    try:
+        for row in rows:
+            sync_repo(row, gh)
+    finally:
+        gh.close()
 
 
 async def watch_loop() -> None:

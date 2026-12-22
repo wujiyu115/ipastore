@@ -1,19 +1,38 @@
-from github import fetch_ipa, match_pattern, newest_candidate
+import io
+import zipfile
+
+import pytest
+
+from github import GitHubError, fetch_ipa, match_pattern, newest_candidate
+
+
+RELEASES = "/repos/me/app/releases?per_page=5"
+ARTIFACTS = "/repos/me/app/actions/artifacts?per_page=100&page="
+RUN = "/repos/me/app/actions/runs/"
 
 
 class FakeGH:
     def __init__(self, routes=None, downloads=None):
         self.routes = routes or {}
         self.downloads = downloads or {}
-        self.download_calls = 0
+        self.calls = []
 
     def get(self, path):
+        self.calls.append(path)
         return self.routes[path]
 
     def download(self, url, dest, accept=""):
-        self.download_calls += 1
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(self.downloads[url])
+
+
+def artifact(art_id, run_id, name="App-iOS", expired=False):
+    return {"id": art_id, "name": name, "expired": expired, "workflow_run": {"id": run_id},
+            "created_at": "2026-02-01T00:00:00Z", "archive_download_url": f"https://api/zip/{art_id}"}
+
+
+def release(updated_at):
+    return {"assets": [{"id": 1, "name": "app.ipa", "url": "https://api/assets/1", "updated_at": updated_at}]}
 
 
 def test_match_pattern_any_value():
@@ -25,52 +44,47 @@ def test_match_pattern_any_value():
 
 def test_newest_candidate_picks_newer_artifact_over_release():
     gh = FakeGH({
-        "/repos/me/app/releases?per_page=5": [
-            {"published_at": "2026-01-01T00:00:00Z", "assets": [
-                {"id": 1, "name": "app.ipa", "url": "https://api/assets/1", "updated_at": "2026-01-01T00:00:00Z"},
-            ]},
-        ],
-        "/repos/me/app/actions/runs?status=success&per_page=8": {"workflow_runs": [
-            {"id": 9, "created_at": "2026-02-01T00:00:00Z", "updated_at": "2026-02-01T00:00:00Z"},
-        ]},
-        "/repos/me/app/actions/runs/9/artifacts?per_page=30": {"artifacts": [
-            {"id": 77, "name": "App-iOS", "expired": False, "created_at": "2026-02-01T00:00:00Z",
-             "archive_download_url": "https://api/zip/77"},
-            {"id": 78, "name": "App-apk", "expired": False, "created_at": "2026-02-01T00:00:00Z",
-             "archive_download_url": "https://api/zip/78"},
-        ]},
+        RELEASES: [release("2026-01-01T00:00:00Z")],
+        ARTIFACTS + "1": {"artifacts": [artifact(77, 9), artifact(76, 8)]},
+        RUN + "9": {"conclusion": "success"},
     })
     cand = newest_candidate(gh, "me/app", "ipa,ios")
     assert cand["ref"] == "artifact:77"
     assert cand["kind"] == "artifact"
 
 
-def test_newest_candidate_skips_expired_and_older_run():
+def test_paginate_past_unrelated_artifacts_and_check_only_matching_runs():
     gh = FakeGH({
-        "/repos/me/app/releases?per_page=5": [],
-        "/repos/me/app/actions/runs?status=success&per_page=8": {"workflow_runs": [
-            {"id": 2, "updated_at": "2026-02-02T00:00:00Z"},
-            {"id": 1, "updated_at": "2026-01-01T00:00:00Z"},
+        RELEASES: [],
+        ARTIFACTS + "1": {"total_count": 106, "artifacts": [artifact(i, i, "App-apk") for i in range(106, 6, -1)]},
+        ARTIFACTS + "2": {"total_count": 106, "artifacts": [
+            artifact(6, 5, expired=True), artifact(5, 4), artifact(4, 4),
+            artifact(3, 3), artifact(2, 2), artifact(1, 1),
         ]},
-        "/repos/me/app/actions/runs/2/artifacts?per_page=30": {"artifacts": [
-            {"id": 5, "name": "App-iOS", "expired": True, "created_at": "2026-02-02T00:00:00Z",
-             "archive_download_url": "https://api/zip/5"},
-        ]},
-        "/repos/me/app/actions/runs/1/artifacts?per_page=30": {"artifacts": [
-            {"id": 4, "name": "App-iOS", "expired": False, "created_at": "2026-01-01T00:00:00Z",
-             "archive_download_url": "https://api/zip/4"},
-        ]},
+        RUN + "4": {"conclusion": "failure"},
+        RUN + "3": {"conclusion": None},
+        RUN + "2": {"conclusion": "success"},
     })
-    cand = newest_candidate(gh, "me/app", "ipa,ios")
-    assert cand["ref"] == "artifact:4"
+    assert newest_candidate(gh, "me/app", "ipa,ios")["ref"] == "artifact:2"
+    assert gh.calls == [RELEASES, ARTIFACTS + "1", ARTIFACTS + "2", RUN + "4", RUN + "3", RUN + "2"]
+
+
+def test_newer_release_stops_pagination_before_run_lookup():
+    gh = FakeGH({
+        RELEASES: [release("2026-03-01T00:00:00Z")],
+        ARTIFACTS + "1": {"total_count": 200, "artifacts": [artifact(i, i) for i in range(100)]},
+    })
+    assert newest_candidate(gh, "me/app", "ipa,ios")["ref"] == "release:1"
+    assert len(gh.calls) == 2
 
 
 def test_newest_candidate_none_when_nothing_matches():
     gh = FakeGH({
-        "/repos/me/app/releases?per_page=5": [],
-        "/repos/me/app/actions/runs?status=success&per_page=8": {"workflow_runs": []},
+        RELEASES: [],
+        ARTIFACTS + "1": {"total_count": 100, "artifacts": [artifact(i, i, "apk") for i in range(100)]},
     })
     assert newest_candidate(gh, "me/app", "ipa,ios") is None
+    assert len(gh.calls) == 2
 
 
 def test_fetch_ipa_release_asset(tmp_path):
@@ -80,9 +94,6 @@ def test_fetch_ipa_release_asset(tmp_path):
 
 
 def test_fetch_ipa_extracts_from_artifact_zip(tmp_path):
-    import io
-    import zipfile
-
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("build/App.ipa", b"ARTIFACT-IPA")
@@ -92,12 +103,6 @@ def test_fetch_ipa_extracts_from_artifact_zip(tmp_path):
 
 
 def test_fetch_ipa_artifact_without_ipa_raises(tmp_path):
-    import io
-    import zipfile
-
-    import pytest
-    from github import GitHubError
-
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("app.apk", b"apk")
