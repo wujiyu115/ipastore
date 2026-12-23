@@ -18,11 +18,16 @@ def slug(repo: str) -> str:
     return repo.replace("/", "__")
 
 
-def _update(repo: str, **fields) -> None:
+def _update(repo: str, candidate=None, **fields) -> None:
     cols = ", ".join(f"{k}=?" for k in fields)
     conn = get_conn()
     try:
         conn.execute(f"UPDATE repos SET {cols} WHERE repo=?", (*fields.values(), repo))
+        if candidate:
+            conn.execute(
+                "UPDATE versions SET artifact_time=?, revision=? WHERE repo=? AND ref=? AND artifact_time=''",
+                (candidate["time"], candidate["revision"], repo, candidate["ref"]),
+            )
         conn.commit()
     finally:
         conn.close()
@@ -67,7 +72,7 @@ def _sync_repo(row, gh=None) -> None:
             _update(repo, last_error="没有可用的 .ipa 产物（构建未成功或 artifact 已过期），检查 pattern", checked_at=time.time())
             return
         if cand["ref"] == row["last_ref"] and row["ipa_path"] and file_path(row["ipa_path"]).exists():
-            _update(repo, last_error="", checked_at=time.time())
+            _update(repo, candidate=cand, last_error="", checked_at=time.time())
             return
         shutil.rmtree(work, ignore_errors=True)
         ipa_file = fetch_ipa(gh, cand, work, pattern)
@@ -89,9 +94,11 @@ def _sync_repo(row, gh=None) -> None:
         try:
             conn.execute(
                 "INSERT OR REPLACE INTO versions(repo, ref, download_key, app_name, bundle_id, version, build, "
-                "min_os, ipa_path, icon_path, ipa_size, ipa_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "min_os, ipa_path, icon_path, ipa_size, ipa_date, artifact_time, revision) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (repo, cand["ref"], key, meta["name"], meta["bundle_id"], meta["version"], meta["build"],
-                 meta["min_os"], ipa_rel, icon_rel, (data_dir() / ipa_rel).stat().st_size, now),
+                 meta["min_os"], ipa_rel, icon_rel, (data_dir() / ipa_rel).stat().st_size, now,
+                 cand["time"], cand["revision"]),
             )
             conn.execute(
                 "UPDATE repos SET last_ref=?, last_error='', checked_at=?, bundle_id=?, app_name=?, version=?, "

@@ -20,7 +20,7 @@
       "developerName": "开发者",
       "version": "1.0.0",
       "versionDate": "2026-12-20T12:00:00+08:00",
-      "versionDescription": "Build 45",
+      "versionDescription": "Build 45\n构建时间：2026-12-20 12:00:00（北京时间）\n提交：a2a0846",
       "downloadURL": "https://host/dl/<key>/App.ipa",
       "localizedDescription": "描述",
       "iconURL": "https://host/icon/<key>.png",
@@ -41,6 +41,7 @@
 ## 工作方式
 
 - 后台可添加多个监听仓库（`owner/repo`），可选 `pattern`（逗号分隔的产物名关键字，默认 `ipa,ios`）。
+- 源的 `versionDate` 和 `versionDescription` 使用北京时间。Actions 包展示产物创建时间、Build 号和提交短 SHA，Release 包展示附件更新时间和版本标签。缺少 GitHub 时间的旧包暂时显示同步时间，下次匹配时自动补齐。后台的“更新于”始终表示本地同步时间。
 - 每次轮询比较最近 5 个 Release 的 `.ipa` 附件和成功构建的 Actions 产物，按时间取最新。
 - Actions 按仓库从新到旧分页查询产物，每页 100 条，跳过过期和名称不匹配的项。只对可能更新的候选包查询构建状态，找到匹配的成功构建后停止。清理任务不会挤掉旧构建。
 - 定时任务每次只查最久未检查的一个启用仓库。默认 30 分钟轮询一轮，10 个仓库约每 3 分钟查一个。下载耗时超过间隔时，下一次检查会顺延。

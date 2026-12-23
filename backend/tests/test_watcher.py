@@ -4,6 +4,7 @@ import zipfile
 import pytest
 
 import db
+import source
 import watcher
 from github import GitHubError, GitHubRateLimit
 from helpers import make_ipa
@@ -57,7 +58,7 @@ class SyncGH:
             return {"conclusion": "success"}
         if "/actions/artifacts?" in path:
             return {"artifacts": [{"id": self.artifact_id, "name": "App-iOS", "expired": False,
-                                   "workflow_run": {"id": 1},
+                                   "workflow_run": {"id": 1, "head_sha": "abcdef1234567890"},
                                    "created_at": self.ts,
                                    "archive_download_url": f"https://api/zip/{self.artifact_id}"}]}
         raise AssertionError(path)
@@ -93,6 +94,11 @@ def test_sync_repo_stores_ipa_and_metadata(env):
     assert len(versions) == 1
     assert versions[0]["download_key"] == row["download_key"]
     assert versions[0]["version"] == "9.9.9"
+    app = source.build_source("https://ipa.example.com")["apps"][0]
+    assert app["versionDate"] == "2026-02-01T08:00:00+08:00"
+    assert app["versionDescription"].splitlines() == [
+        f"Build {row['build']}", "构建时间：2026-02-01 08:00:00（北京时间）", "提交：abcdef1",
+    ]
 
 
 def test_sync_repo_skips_unchanged_ref(env):
@@ -100,11 +106,22 @@ def test_sync_repo_skips_unchanged_ref(env):
     queued = _row()
     watcher.sync_repo(queued, gh=gh)
     assert len(gh.calls) == 3
+    original = _row()
+    conn = db.get_conn()
+    conn.execute("ALTER TABLE versions DROP COLUMN artifact_time")
+    conn.execute("ALTER TABLE versions DROP COLUMN revision")
+    conn.commit()
+    conn.close()
+    db.init_db()
     gh.calls.clear()
     watcher.sync_repo(queued, gh=gh)
     assert len(gh.calls) == 2
     assert gh.download_calls == 1
     assert len(_versions()) == 1
+    assert _versions()[0]["revision"] == "abcdef1234567890"
+    assert _versions()[0]["artifact_time"] == gh.ts
+    assert _row()["download_key"] == original["download_key"]
+    assert _row()["ipa_date"] == original["ipa_date"]
 
 
 def test_poll_one_staggers_enabled_repos_and_accounts_for_sync_time(env, monkeypatch):

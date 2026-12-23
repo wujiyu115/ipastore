@@ -127,6 +127,7 @@ def newest_candidate(gh, repo: str, pattern: str, last_ref: str = "") -> dict | 
                 "kind": "release",
                 "ref": f"release:{asset['id']}",
                 "time": asset.get("updated_at") or rel.get("published_at") or "",
+                "revision": rel.get("tag_name") or "",
                 "url": asset["url"],
                 "name": name,
             }
@@ -137,7 +138,7 @@ def newest_candidate(gh, repo: str, pattern: str, last_ref: str = "") -> dict | 
     path = f"/repos/{repo}/actions/artifacts?per_page=100&page="
     data = gh.get(path + "1", first)
     # A new first page clears the memo. Recheck deeper pages periodically even on 304.
-    key = (pattern, best and best["ref"], best and best["time"])
+    key = (pattern, best)
     if first.get("key") == key and time.time() < first["until"]:
         return first["candidate"]
     first.pop("key", None)
@@ -175,6 +176,7 @@ def newest_candidate(gh, repo: str, pattern: str, last_ref: str = "") -> dict | 
                 "kind": "artifact",
                 "ref": ref,
                 "time": art["created_at"],
+                "revision": (art.get("workflow_run") or {}).get("head_sha") or "",
                 "url": art["archive_download_url"],
                 "name": art["name"],
             }

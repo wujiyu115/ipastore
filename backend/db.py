@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS versions (
     icon_path TEXT NOT NULL DEFAULT '',
     ipa_size INTEGER NOT NULL DEFAULT 0,
     ipa_date REAL NOT NULL DEFAULT 0,
+    artifact_time TEXT NOT NULL DEFAULT '',
+    revision TEXT NOT NULL DEFAULT '',
     UNIQUE(repo, ref)
 );
 """
@@ -87,6 +89,10 @@ def init_db() -> None:
     conn = get_conn()
     try:
         conn.executescript(SCHEMA)
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(versions)")}
+        for column in ("artifact_time", "revision"):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE versions ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
         # 兼容旧库：绝对路径改成相对 DATA_DIR，并把最新版本补进 versions 表
         for r in conn.execute("SELECT * FROM repos").fetchall():
             ipa, icon = rel_path(r["ipa_path"]), rel_path(r["icon_path"])
