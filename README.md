@@ -1,6 +1,6 @@
 # IPA Store
 
-监听 GitHub 仓库构建出的 `.ipa`（GitHub Releases 附件或 Actions artifacts），自动解析 Info.plist / 图标，生成 **轻松签（ESign）/ 全能签** 可直接导入的软件源 JSON。
+支持手动上传 `.ipa` 和自动同步 GitHub Releases 附件或 Actions 产物，解析 Info.plist 和图标，生成 **轻松签（ESign）/ 全能签** 可直接导入的软件源 JSON。
 
 ## 源格式
 
@@ -20,7 +20,7 @@
       "developerName": "开发者",
       "version": "1.0.0",
       "versionDate": "2026-12-20T12:00:00+08:00",
-      "versionDescription": "Build 45\n构建时间：2026-12-20 12:00:00（北京时间）\n提交：a2a0846",
+      "versionDescription": "更新时间：2026-12-20 12:05:00（北京时间）\n构建时间：2026-12-20 12:00:00（北京时间）\nBuild 45 · 提交：a2a0846",
       "downloadURL": "https://host/dl/<key>/App.ipa",
       "localizedDescription": "描述",
       "iconURL": "https://host/icon/<key>.png",
@@ -41,7 +41,8 @@
 ## 工作方式
 
 - 后台可添加多个监听仓库（`owner/repo`），可选 `pattern`（逗号分隔的产物名关键字，默认 `ipa,ios`）。
-- 源的 `versionDate` 和 `versionDescription` 使用北京时间。Actions 包展示产物创建时间、Build 号和提交短 SHA，Release 包展示附件更新时间和版本标签。缺少 GitHub 时间的旧包暂时显示同步时间，下次匹配时自动补齐。后台的“更新于”始终表示本地同步时间。
+- 在后台「上传 IPA」选择文件并上传。手动包按 Bundle ID 管理，复用版本保留设置，可停用或删除，不参与 GitHub 刷新。相同文件和已由 GitHub 管理的 Bundle ID 会被拒绝。已启用的应用会立即加入同一个软件源。
+- `versionDescription` 首行显示本地更新时间，Actions 包另列产物创建时间和提交短 SHA，Release 包另列附件更新时间和标签。手动上传的包只显示上传时间和可用的 Build 号。`versionDate` 优先使用 GitHub 产物时间，没有时使用本地更新时间，均为北京时间。
 - 每次轮询比较最近 5 个 Release 的 `.ipa` 附件和成功构建的 Actions 产物，按时间取最新。
 - Actions 按仓库从新到旧分页查询产物，每页 100 条，跳过过期和名称不匹配的项。只对可能更新的候选包查询构建状态，找到匹配的成功构建后停止。清理任务不会挤掉旧构建。
 - 定时任务每次只查最久未检查的一个启用仓库。默认 30 分钟轮询一轮，10 个仓库约每 3 分钟查一个。下载耗时超过间隔时，下一次检查会顺延。

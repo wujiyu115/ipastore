@@ -1,6 +1,7 @@
 export type Repo = {
   id: number;
   repo: string;
+  is_local: number;
   enabled: number;
   pattern: string;
   last_ref: string;
@@ -52,6 +53,9 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   repos: () => req<{ repos: Repo[] }>("/api/repos").then((d) => d.repos),
+  upload: (file: File) => req<Repo>("/api/upload", {
+    method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+  }),
   addRepo: (repo: string, pattern: string) =>
     req<Repo>("/api/repos", { method: "POST", body: JSON.stringify({ repo, pattern }) }),
   updateRepo: (id: number, patch: Partial<Pick<Repo, "enabled" | "pattern">>) =>

@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS repos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     repo TEXT NOT NULL UNIQUE,
+    is_local INTEGER NOT NULL DEFAULT 0,
     enabled INTEGER NOT NULL DEFAULT 1,
     pattern TEXT NOT NULL DEFAULT 'ipa,ios',
     last_ref TEXT NOT NULL DEFAULT '',
@@ -89,6 +90,8 @@ def init_db() -> None:
     conn = get_conn()
     try:
         conn.executescript(SCHEMA)
+        if not any(r["name"] == "is_local" for r in conn.execute("PRAGMA table_info(repos)")):
+            conn.execute("ALTER TABLE repos ADD COLUMN is_local INTEGER NOT NULL DEFAULT 0")
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(versions)")}
         for column in ("artifact_time", "revision"):
             if column not in columns:

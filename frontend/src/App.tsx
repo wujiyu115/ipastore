@@ -20,6 +20,8 @@ export default function App() {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [repoInput, setRepoInput] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [patternInput, setPatternInput] = useState("ipa,ios");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -78,6 +80,20 @@ export default function App() {
       await load();
     }, "已添加，点击「刷新」拉取最新 IPA");
 
+  const upload = (form: HTMLFormElement) => run(async () => {
+    if (!file || !file.name.toLowerCase().endsWith(".ipa")) throw new Error("请选择 .ipa 文件");
+    setUploading(true);
+    try {
+      const app = await api.upload(file);
+      form.reset();
+      setFile(null);
+      await load();
+      setMessage(`已上传 ${app.app_name} ${app.version}${app.enabled ? "，已加入软件源" : "，当前已停用"}`);
+    } finally {
+      setUploading(false);
+    }
+  });
+
   const refreshRepo = (id: number) =>
     run(async () => {
       await api.refreshRepo(id);
@@ -105,14 +121,14 @@ export default function App() {
       <header>
         <div>
           <h1>IPA 源监控</h1>
-          <p className="sub">自动监听 GitHub 构建产物，生成轻松签 / 全能签可用的软件源</p>
+          <p className="sub">自动同步 GitHub 构建或手动上传 IPA，生成轻松签 / 全能签可用的软件源</p>
         </div>
         <button className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
           {theme === "dark" ? "浅色" : "深色"}
         </button>
       </header>
 
-      {message && <div className="notice">{message}</div>}
+      {message && <div className="notice" role="status">{message}</div>}
 
       <section className="card">
         <h2>源地址</h2>
@@ -129,7 +145,17 @@ export default function App() {
       </section>
 
       <section className="card">
-        <h2>监听项目</h2>
+        <h2>上传 IPA</h2>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); upload(e.currentTarget); }}>
+          <input type="file" aria-label="选择 IPA 文件" accept=".ipa" disabled={busy}
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          <button type="submit" disabled={busy || !file}>{uploading ? "上传中…" : "上传 IPA"}</button>
+        </form>
+        <div className="meta">相同 Bundle ID 的手动上传包归为同一应用，按设置保留历史版本。</div>
+      </section>
+
+      <section className="card">
+        <h2>应用管理</h2>
         <div className="row">
           <input
             placeholder="owner/repo，例如 wujiyu115/TrailNex"
@@ -146,12 +172,14 @@ export default function App() {
           <button disabled={busy} onClick={addRepo}>添加</button>
           <button disabled={busy} onClick={refreshAll}>全部刷新</button>
         </div>
-        {repos.length === 0 && <p className="empty">还没有监听项目</p>}
+        {repos.length === 0 && <p className="empty">还没有应用，上传 IPA 或添加 GitHub 仓库即可开始。</p>}
         {repos.map((r) => (
           <div className="repo" key={r.id}>
             <div className="repo-main">
               <div className="repo-title">
-                <a href={`https://github.com/${r.repo}`} target="_blank" rel="noreferrer">{r.repo}</a>
+                {r.is_local ? <span>手动上传</span> : (
+                  <a href={`https://github.com/${r.repo}`} target="_blank" rel="noreferrer">{r.repo}</a>
+                )}
                 {r.app_name && (
                   <span className="tag">
                     {r.app_name} {r.version}{r.build ? ` (${r.build})` : ""}
@@ -166,24 +194,26 @@ export default function App() {
                   <span>保留 {r.versions_count} 个版本 · 共 {fmtSize(r.versions_size)}</span>
                 )}
                 <span>更新于 {fmtTime(r.ipa_date)}</span>
-                <span>检查于 {fmtTime(r.checked_at)}</span>
+                {!r.is_local && <span>检查于 {fmtTime(r.checked_at)}</span>}
               </div>
               {r.last_error && <div className="error">{r.last_error}</div>}
             </div>
             <div className="repo-actions">
-              <input
-                className="narrow"
-                title="产物名称匹配，逗号分隔"
-                defaultValue={r.pattern}
-                onBlur={(e) =>
-                  e.target.value !== r.pattern &&
-                  run(async () => {
-                    await api.updateRepo(r.id, { pattern: e.target.value });
-                    await load();
-                  })
-                }
-              />
-              <button disabled={busy} onClick={() => refreshRepo(r.id)}>刷新</button>
+              {!r.is_local && <>
+                <input
+                  className="narrow"
+                  title="产物名称匹配，逗号分隔"
+                  defaultValue={r.pattern}
+                  onBlur={(e) =>
+                    e.target.value !== r.pattern &&
+                    run(async () => {
+                      await api.updateRepo(r.id, { pattern: e.target.value });
+                      await load();
+                    })
+                  }
+                />
+                <button disabled={busy} onClick={() => refreshRepo(r.id)}>刷新</button>
+              </>}
               <button
                 disabled={busy}
                 onClick={() =>
@@ -199,6 +229,7 @@ export default function App() {
                 className="danger"
                 disabled={busy}
                 onClick={() => run(async () => {
+                  if (r.is_local && !window.confirm(`删除 ${r.app_name} 的所有本地版本？`)) return;
                   await api.deleteRepo(r.id);
                   await load();
                 })}
@@ -267,7 +298,7 @@ export default function App() {
           placeholder="30"
           onChange={(e) => setForm({ ...form, poll_minutes: e.target.value })}
         />
-        <label>每个仓库保留版本数（超出自动删旧文件，1 = 只留最新）</label>
+        <label>每个应用保留版本数（超出自动删旧文件，1 = 只留最新）</label>
         <input
           className="narrow"
           value={form.keep_versions || ""}

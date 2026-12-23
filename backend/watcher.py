@@ -1,4 +1,5 @@
 import asyncio
+import re
 import secrets
 import shutil
 import threading
@@ -7,7 +8,7 @@ from pathlib import Path
 
 from db import data_dir, file_path, get_conn, get_setting, keep_versions
 from github import GitHub, GitHubRateLimit, fetch_ipa, newest_candidate
-from ipa import parse_ipa
+from ipa import IpaError, parse_ipa
 
 DEFAULT_PATTERN = "ipa,ios"
 # 轮询线程和手动刷新可能同时触发，串行化避免写同一个临时目录/覆盖文件
@@ -33,8 +34,9 @@ def _update(repo: str, candidate=None, **fields) -> None:
         conn.close()
 
 
-def prune_versions(conn, repo: str, keep: int) -> None:
-    """Keep the newest `keep` versions of a repo, deleting older rows and their files."""
+def prune_versions(conn, repo: str, keep: int) -> list[Path]:
+    """Remove old rows and return files to delete after the transaction commits."""
+    expired = []
     rows = conn.execute(
         "SELECT id, ipa_path, icon_path FROM versions WHERE repo=? ORDER BY id DESC LIMIT -1 OFFSET ?",
         (repo, keep),
@@ -42,8 +44,9 @@ def prune_versions(conn, repo: str, keep: int) -> None:
     for r in rows:
         for field in ("ipa_path", "icon_path"):
             if r[field]:
-                file_path(r[field]).unlink(missing_ok=True)
+                expired.append(file_path(r[field]))
         conn.execute("DELETE FROM versions WHERE id=?", (r["id"],))
+    return expired
 
 
 def sync_repo(row, gh=None) -> None:
@@ -51,7 +54,7 @@ def sync_repo(row, gh=None) -> None:
         # A manual refresh may have stored this artifact while the poll was queued.
         conn = get_conn()
         try:
-            current = conn.execute("SELECT * FROM repos WHERE id=?", (row["id"],)).fetchone()
+            current = conn.execute("SELECT * FROM repos WHERE id=? AND is_local=0", (row["id"],)).fetchone()
         finally:
             conn.close()
         if current:
@@ -76,41 +79,7 @@ def _sync_repo(row, gh=None) -> None:
             return
         shutil.rmtree(work, ignore_errors=True)
         ipa_file = fetch_ipa(gh, cand, work, pattern)
-        meta = parse_ipa(ipa_file)
-        key = secrets.token_hex(16)
-        rel_dir = f"ipas/{slug(repo)}"
-        ipa_dir = data_dir() / rel_dir
-        ipa_dir.mkdir(parents=True, exist_ok=True)
-        ipa_rel = f"{rel_dir}/{key}.ipa"
-        shutil.move(str(ipa_file), data_dir() / ipa_rel)
-        icon_rel = ""
-        if meta.get("icon"):
-            icons = data_dir() / "icons"
-            icons.mkdir(parents=True, exist_ok=True)
-            icon_rel = f"icons/{key}.png"
-            (data_dir() / icon_rel).write_bytes(meta["icon"])
-        now = time.time()
-        conn = get_conn()
-        try:
-            conn.execute(
-                "INSERT OR REPLACE INTO versions(repo, ref, download_key, app_name, bundle_id, version, build, "
-                "min_os, ipa_path, icon_path, ipa_size, ipa_date, artifact_time, revision) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (repo, cand["ref"], key, meta["name"], meta["bundle_id"], meta["version"], meta["build"],
-                 meta["min_os"], ipa_rel, icon_rel, (data_dir() / ipa_rel).stat().st_size, now,
-                 cand["time"], cand["revision"]),
-            )
-            conn.execute(
-                "UPDATE repos SET last_ref=?, last_error='', checked_at=?, bundle_id=?, app_name=?, version=?, "
-                "build=?, min_os=?, icon_path=?, ipa_path=?, ipa_size=?, ipa_date=?, download_key=?, updated_at=? "
-                "WHERE repo=?",
-                (cand["ref"], now, meta["bundle_id"], meta["name"], meta["version"], meta["build"], meta["min_os"],
-                 icon_rel, ipa_rel, (data_dir() / ipa_rel).stat().st_size, now, key, now, repo),
-            )
-            prune_versions(conn, repo, keep_versions())
-            conn.commit()
-        finally:
-            conn.close()
+        store_ipa(ipa_file, cand, repo)
     except GitHubRateLimit:
         raise  # Leave checked_at unchanged so this repo is retried after the cooldown.
     except Exception as e:  # noqa: BLE001 - any failure is surfaced in the admin UI
@@ -121,10 +90,69 @@ def _sync_repo(row, gh=None) -> None:
             gh.close()
 
 
+def store_ipa(ipa_file: Path, cand: dict, repo: str | None = None) -> dict:
+    meta = parse_ipa(ipa_file)
+    local = repo is None
+    if local:
+        bundle = meta["bundle_id"]
+        if not isinstance(bundle, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,254}", bundle):
+            raise IpaError("IPA 缺少有效的 Bundle ID")
+        repo = f"local:{bundle.lower()}"
+    key = secrets.token_hex(16)
+    ipa_rel = f"ipas/{slug(repo)}/{key}.ipa"
+    icon_rel = f"icons/{key}.png" if meta.get("icon") else ""
+    size = ipa_file.stat().st_size
+    keep = keep_versions()
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if local:
+            if conn.execute("SELECT 1 FROM repos WHERE is_local=0 AND bundle_id=? COLLATE NOCASE", (bundle,)).fetchone():
+                raise IpaError("该 Bundle ID 已由 GitHub 仓库管理")
+            conn.execute("INSERT OR IGNORE INTO repos(repo, is_local, pattern) VALUES (?,1,'')", (repo,))
+            if conn.execute("SELECT 1 FROM versions WHERE repo=? AND ref=?", (repo, cand["ref"])).fetchone():
+                raise IpaError("已上传过相同的 IPA 文件")
+        now = time.time()
+        updated = conn.execute(
+            "UPDATE repos SET last_ref=?, last_error='', checked_at=?, bundle_id=?, app_name=?, version=?, "
+            "build=?, min_os=?, icon_path=?, ipa_path=?, ipa_size=?, ipa_date=?, download_key=?, updated_at=? "
+            "WHERE repo=?",
+            (cand["ref"], now, meta["bundle_id"], meta["name"], meta["version"], meta["build"], meta["min_os"],
+             icon_rel, ipa_rel, size, now, key, now, repo),
+        )
+        if not updated.rowcount:
+            raise IpaError("项目已删除")
+        conn.execute(
+            "INSERT OR REPLACE INTO versions(repo, ref, download_key, app_name, bundle_id, version, build, "
+            "min_os, ipa_path, icon_path, ipa_size, ipa_date, artifact_time, revision) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (repo, cand["ref"], key, meta["name"], meta["bundle_id"], meta["version"], meta["build"],
+             meta["min_os"], ipa_rel, icon_rel, size, now, cand.get("time", ""), cand.get("revision", "")),
+        )
+        expired = prune_versions(conn, repo, keep)
+        file_path(ipa_rel).parent.mkdir(parents=True, exist_ok=True)
+        ipa_file.replace(file_path(ipa_rel))
+        if icon_rel:
+            file_path(icon_rel).parent.mkdir(parents=True, exist_ok=True)
+            file_path(icon_rel).write_bytes(meta["icon"])
+        row = conn.execute("SELECT * FROM repos WHERE repo=?", (repo,)).fetchone()
+        conn.commit()
+    except Exception:
+        file_path(ipa_rel).unlink(missing_ok=True)
+        if icon_rel:
+            file_path(icon_rel).unlink(missing_ok=True)
+        raise
+    finally:
+        conn.close()
+    for path in expired:
+        path.unlink(missing_ok=True)
+    return dict(row)
+
+
 def sync_all() -> None:
     conn = get_conn()
     try:
-        rows = conn.execute("SELECT id FROM repos WHERE enabled=1 ORDER BY id").fetchall()
+        rows = conn.execute("SELECT id FROM repos WHERE enabled=1 AND is_local=0 ORDER BY id").fetchall()
     finally:
         conn.close()
     if not rows:
@@ -142,7 +170,7 @@ def poll_one() -> float:
     conn = get_conn()
     try:
         row = conn.execute(
-            "SELECT *, COUNT(*) OVER () AS enabled_count FROM repos WHERE enabled=1 "
+            "SELECT *, COUNT(*) OVER () AS enabled_count FROM repos WHERE enabled=1 AND is_local=0 "
             "ORDER BY checked_at, id LIMIT 1"
         ).fetchone()
     finally:

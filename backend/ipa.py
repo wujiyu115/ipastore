@@ -1,9 +1,17 @@
 import plistlib
 import zipfile
+import zlib
+from xml.parsers.expat import ExpatError
 
 
 class IpaError(Exception):
     pass
+
+
+def _read_metadata(z: zipfile.ZipFile, name: str) -> bytes:
+    if z.getinfo(name).file_size > 8 * 1024 * 1024:
+        raise IpaError("IPA 的 Info.plist 或图标超过 8 MB")
+    return z.read(name)
 
 
 def _icon_candidates(info: dict) -> list[str]:
@@ -28,7 +36,7 @@ def _find_icon(z: zipfile.ZipFile, names: list[str], app_dir: str, info: dict) -
         for name in (candidate + ".png", candidate):
             entry = lookup.get((app_dir + name).lower())
             if entry:
-                return z.read(entry)
+                return _read_metadata(z, entry)
         return None
 
     for base in reversed(_icon_candidates(info)):
@@ -38,7 +46,7 @@ def _find_icon(z: zipfile.ZipFile, names: list[str], app_dir: str, info: dict) -
                 return data
     for lower, entry in lookup.items():
         if lower.endswith(".png") and "appicon" in lower:
-            return z.read(entry)
+            return _read_metadata(z, entry)
     return None
 
 
@@ -52,7 +60,9 @@ def parse_ipa(path) -> dict:
             )
             if not info_name:
                 raise IpaError("不是有效的 IPA：缺少 Payload/*.app/Info.plist")
-            info = plistlib.loads(z.read(info_name))
+            info = plistlib.loads(_read_metadata(z, info_name))
+            if not isinstance(info, dict):
+                raise IpaError("无效的 Info.plist")
             app_dir = info_name.rsplit("/", 1)[0] + "/"
             name = (
                 info.get("CFBundleDisplayName")
@@ -70,3 +80,5 @@ def parse_ipa(path) -> dict:
             }
     except zipfile.BadZipFile as e:
         raise IpaError("不是有效的 IPA：文件不是 zip") from e
+    except (plistlib.InvalidFileException, ExpatError, zlib.error, ValueError, TypeError, AttributeError, RuntimeError) as e:
+        raise IpaError("无法读取 IPA 的 Info.plist 或图标") from e

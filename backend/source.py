@@ -25,27 +25,31 @@ def build_source(base_url: str) -> dict:
             continue
         key = r["download_key"]
         has_icon = bool(r["icon_path"]) and (data_dir() / r["icon_path"]).exists()
-        updated = datetime.fromtimestamp(r["ipa_date"] or 0, BEIJING)
+        version_date = datetime.fromtimestamp(r["ipa_date"] or 0, BEIJING)
         release = r["last_ref"].startswith("release:")
-        description = [f"Build {r['build']}"] if r["build"] else []
-        label = "同步时间"
+        description = []
+        if r["ipa_date"]:
+            description.append(f"更新时间：{version_date:%Y-%m-%d %H:%M:%S}（北京时间）")
         if r["artifact_time"]:
-            updated = datetime.fromisoformat(r["artifact_time"]).astimezone(BEIJING)
+            version_date = datetime.fromisoformat(r["artifact_time"]).astimezone(BEIJING)
             label = "发布时间" if release else "构建时间"
-        if r["artifact_time"] or r["ipa_date"]:
-            description.append(f"{label}：{updated:%Y-%m-%d %H:%M:%S}（北京时间）")
+            description.append(f"{label}：{version_date:%Y-%m-%d %H:%M:%S}（北京时间）")
+        details = [f"Build {r['build']}"] if r["build"] else []
         if r["revision"]:
-            description.append(f"标签：{r['revision']}" if release else f"提交：{r['revision'][:7]}")
+            details.append(f"标签：{r['revision']}" if release else f"提交：{r['revision'][:7]}")
+        if details:
+            description.append(" · ".join(details))
         name = r["app_name"] or r["repo"].split("/")[-1]
+        origin = "手动上传" if r["is_local"] else r["repo"]
         apps.append({
             "name": name,
             "bundleIdentifier": r["bundle_id"],
-            "developerName": r["repo"].split("/")[0],
+            "developerName": origin.split("/")[0],
             "version": r["version"],
-            "versionDate": updated.isoformat(timespec="seconds"),
+            "versionDate": version_date.isoformat(timespec="seconds"),
             "versionDescription": "\n".join(description),
-            "downloadURL": f"{base}/dl/{key}/{quote(name)}.ipa",
-            "localizedDescription": f"{name}（{r['repo']}）",
+            "downloadURL": f"{base}/dl/{key}/{quote(name.replace('/', '-'))}.ipa",
+            "localizedDescription": f"{name}（{origin}）",
             "iconURL": f"{base}/icon/{key}.png" if has_icon else "",
             "tintColor": "018084",
             "isLanZouCloud": 0,

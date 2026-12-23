@@ -3,6 +3,8 @@ import json
 
 import pytest
 
+from helpers import make_ipa
+
 
 def _client(tmp_path, monkeypatch, forwarded_for="192.168.31.50", auth=None):
     dist = tmp_path / "dist"
@@ -102,6 +104,67 @@ def test_manual_refresh_reports_rate_limit(tmp_path, monkeypatch):
 def test_refresh_without_repo_404(tmp_path, monkeypatch):
     c = _client(tmp_path, monkeypatch)
     assert c.post("/api/repos/999/refresh").status_code == 404
+
+
+def test_upload_ipa_and_manage_versions(tmp_path, monkeypatch):
+    import watcher
+
+    c = _client(tmp_path, monkeypatch)
+    c.put("/api/settings", json={"keep_versions": "2"})
+    headers = {"Content-Type": "application/octet-stream"}
+    urls = []
+    for build in ("1", "2", "3"):
+        body = make_ipa(tmp_path / "app.ipa", build=build).read_bytes()
+        res = c.post("/api/upload", content=body, headers=headers)
+        assert res.status_code == 200
+        row, = c.get("/api/repos").json()["repos"]
+        assert row["is_local"] and row["build"] == build
+        app, = c.get("/source.json").json()["apps"]
+        assert app["bundleIdentifier"] == "com.demo.app"
+        assert app["developerName"] == "手动上传"
+        assert "更新时间" in app["versionDescription"] and "构建时间" not in app["versionDescription"]
+        assert app["versionDescription"].endswith(f"Build {build}")
+        assert c.get(app["downloadURL"]).content == body
+        assert c.get(app["iconURL"]).content == b"png-bytes"
+        urls.append(app["downloadURL"])
+    assert row["versions_count"] == 2
+    assert c.get(urls[0]).status_code == 404
+    assert c.get(urls[1]).status_code == 200
+    assert c.post("/api/upload", content=body, headers=headers).status_code == 400
+    assert c.get("/source.json").json()["apps"][0]["downloadURL"] == urls[2]
+    repo = f"/api/repos/{row['id']}"
+    assert c.post(repo + "/refresh").status_code == 400
+    assert c.patch(repo, json={"pattern": "test"}).status_code == 400
+    monkeypatch.setattr(watcher, "GitHub", lambda *_: pytest.fail("local upload polled"))
+    assert watcher.poll_one() == 60
+    assert c.post("/api/refresh").status_code == 200
+    assert c.patch(repo, json={"enabled": 0}).status_code == 200
+    assert not c.get("/source.json").json()["apps"]
+    assert c.delete(repo).status_code == 200
+    assert c.get(urls[2]).status_code == 404
+    assert not list((tmp_path / "data").rglob("*.ipa"))
+
+
+def test_upload_validation_and_conflict(tmp_path, monkeypatch):
+    import db
+
+    headers = {"Content-Type": "application/octet-stream"}
+    c = _client(tmp_path, monkeypatch, forwarded_for="8.8.8.8")
+    assert c.post("/api/upload", content=b"bad", headers=headers).status_code == 401
+    c = _client(tmp_path, monkeypatch)
+    assert c.post("/api/upload", content=b"bad").status_code == 415
+    assert c.post("/api/upload", content=b"bad", headers=headers).status_code == 400
+    bad = make_ipa(tmp_path / "bad.ipa", bundle_id="../test").read_bytes()
+    assert c.post("/api/upload", content=bad, headers=headers).status_code == 400
+    assert c.get("/api/repos").json()["repos"] == []
+    conn = db.get_conn()
+    conn.execute("INSERT INTO repos(repo, bundle_id) VALUES ('me/demo','com.demo.app')")
+    conn.commit()
+    conn.close()
+    body = make_ipa(tmp_path / "ok.ipa").read_bytes()
+    assert c.post("/api/upload", content=body, headers=headers).status_code == 400
+    assert len(c.get("/api/repos").json()["repos"]) == 1
+    assert not list((tmp_path / "data").rglob("*.ipa"))
 
 
 def test_download_and_icon_endpoints(tmp_path, monkeypatch):

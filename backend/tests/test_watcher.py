@@ -77,8 +77,9 @@ def _artifact_zip(tmp_path, version="9.9.9") -> bytes:
     return buf.getvalue()
 
 
-def test_sync_repo_stores_ipa_and_metadata(env):
+def test_sync_repo_stores_ipa_and_metadata(env, monkeypatch):
     gh = SyncGH(_artifact_zip(env))
+    monkeypatch.setattr(watcher.time, "time", lambda: 1769904065)
     watcher.sync_repo(_row(), gh=gh)
     row = _row()
     assert row["last_error"] == ""
@@ -97,7 +98,9 @@ def test_sync_repo_stores_ipa_and_metadata(env):
     app = source.build_source("https://ipa.example.com")["apps"][0]
     assert app["versionDate"] == "2026-02-01T08:00:00+08:00"
     assert app["versionDescription"].splitlines() == [
-        f"Build {row['build']}", "构建时间：2026-02-01 08:00:00（北京时间）", "提交：abcdef1",
+        "更新时间：2026-02-01 08:01:05（北京时间）",
+        "构建时间：2026-02-01 08:00:00（北京时间）",
+        f"Build {row['build']} · 提交：abcdef1",
     ]
 
 

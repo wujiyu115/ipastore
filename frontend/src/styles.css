@@ -69,6 +69,15 @@ input, textarea {
   font: inherit;
 }
 input.narrow { max-width: 180px; }
+input[type="file"] { min-width: 0; }
+input[type="file"]::file-selector-button {
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  margin-right: 10px;
+  cursor: pointer;
+}
 textarea { resize: vertical; }
 label { display: block; margin: 12px 0 4px; color: var(--muted); font-size: 13px; }
 .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
@@ -115,5 +124,10 @@ button.danger { background: var(--danger); }
 .tag.off { background: var(--tag-off-bg); color: var(--tag-off-text); }
 .meta { display: flex; flex-wrap: wrap; gap: 10px; color: var(--muted); font-size: 12px; margin-top: 4px; }
 .error { color: var(--error); font-size: 12px; margin-top: 4px; word-break: break-all; }
-.repo-actions { display: flex; gap: 8px; align-items: center; }
+.repo-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+@media (max-width: 620px) {
+  .row { flex-wrap: wrap; }
+  .row input[type="file"] { flex: 1; }
+  .repo-main { min-width: 0; flex-basis: 100%; overflow-wrap: anywhere; }
+}
 .empty { color: var(--muted); margin: 8px 0 0; }

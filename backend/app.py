@@ -1,8 +1,10 @@
 import asyncio
+import hashlib
 import ipaddress
 import os
 import secrets
 import sqlite3
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,6 +18,7 @@ import db
 import source
 import watcher
 from github import GitHubRateLimit
+from ipa import IpaError
 
 _basic = HTTPBasic(auto_error=False)
 SETTING_KEYS = (
@@ -167,6 +170,22 @@ def create_app() -> FastAPI:
     def api_list_repos():
         return list_repos()
 
+    @app.post("/api/upload", dependencies=[Depends(require_admin)])
+    async def api_upload(request: Request):
+        if request.headers.get("content-type") != "application/octet-stream":
+            raise HTTPException(415, "请上传 IPA 文件")
+        digest = hashlib.sha256()
+        with tempfile.TemporaryDirectory(dir=db.data_dir()) as tmp:
+            path = Path(tmp) / "upload.ipa"
+            with path.open("wb") as out:
+                async for chunk in request.stream():
+                    digest.update(chunk)
+                    await asyncio.to_thread(out.write, chunk)
+            try:
+                return await asyncio.to_thread(watcher.store_ipa, path, {"ref": "upload:" + digest.hexdigest()})
+            except IpaError as e:
+                raise HTTPException(400, str(e)) from e
+
     @app.post("/api/repos", dependencies=[Depends(require_admin)])
     def api_add_repo(payload: dict):
         repo = (payload.get("repo") or "").strip()
@@ -197,7 +216,9 @@ def create_app() -> FastAPI:
             fields["pattern"] = (payload["pattern"] or "").strip()
         if not fields:
             raise HTTPException(400, "nothing to update")
-        _row_or_404("id", repo_id)
+        row = _row_or_404("id", repo_id)
+        if row["is_local"] and "pattern" in fields:
+            raise HTTPException(400, "手动上传的应用没有匹配规则")
         conn = db.get_conn()
         try:
             cols = ", ".join(f"{k}=?" for k in fields)
@@ -227,6 +248,8 @@ def create_app() -> FastAPI:
     @app.post("/api/repos/{repo_id}/refresh", dependencies=[Depends(require_admin)])
     async def api_refresh_repo(repo_id: int):
         row = _row_or_404("id", repo_id)
+        if row["is_local"]:
+            raise HTTPException(400, "请上传新的 IPA 更新此应用")
         await asyncio.to_thread(watcher.sync_repo, row)
         return dict(_row_or_404("id", repo_id))
 
