@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 
@@ -18,7 +18,7 @@ import db
 import source
 import watcher
 from github import GitHubRateLimit
-from ipa import IpaError
+from ipa import IpaError, web_icon
 
 _basic = HTTPBasic(auto_error=False)
 SETTING_KEYS = (
@@ -143,7 +143,8 @@ def create_app() -> FastAPI:
         path = db.file_path(row["icon_path"]) if row["icon_path"] else None
         if not path or not path.exists():
             raise HTTPException(404, "not found")
-        return FileResponse(path, media_type="image/png")
+        return Response(web_icon(path.read_bytes()), media_type="image/png",
+                        headers={"Cache-Control": "private, max-age=86400"})
 
     # ---- admin API ----
 

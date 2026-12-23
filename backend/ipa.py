@@ -1,4 +1,5 @@
 import plistlib
+import struct
 import zipfile
 import zlib
 from xml.parsers.expat import ExpatError
@@ -6,6 +7,45 @@ from xml.parsers.expat import ExpatError
 
 class IpaError(Exception):
     pass
+
+
+def web_icon(data: bytes) -> bytes:
+    """Convert Apple's raw-deflate, BGR(A) app icons to browser-readable PNGs."""
+    if data[12:16] != b"CgBI":
+        return data
+    header = b""
+    compressed = bytearray()
+    pos = 8
+    while pos + 12 <= len(data):
+        size, kind = struct.unpack_from(">I4s", data, pos)
+        if kind == b"IHDR":
+            header = data[pos + 8:pos + 8 + size]
+        elif kind == b"IDAT":
+            compressed.extend(data[pos + 8:pos + 8 + size])
+        pos += size + 12
+    if len(header) != 13 or header[8] != 8 or header[9] not in (2, 6) or header[12]:
+        return data
+    width, height = struct.unpack_from(">II", header)
+    channels = 4 if header[9] == 6 else 3
+    stride = width * channels + 1
+    if not 0 < width <= 2048 or not 0 < height <= 2048:
+        return data
+    try:
+        raw = bytearray(zlib.decompressobj(-15).decompress(compressed, stride * height + 1))
+    except zlib.error:
+        return data
+    if len(raw) != stride * height:
+        return data
+    # PNG filters work per channel, so the swap also works on filtered scanlines.
+    for row in range(0, len(raw), stride):
+        red = slice(row + 1, row + stride, channels)
+        blue = slice(row + 3, row + stride, channels)
+        raw[red], raw[blue] = raw[blue], raw[red]
+
+    def chunk(kind, payload):
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+    return data[:8] + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
 def _read_metadata(z: zipfile.ZipFile, name: str) -> bytes:
