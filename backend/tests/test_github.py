@@ -51,6 +51,16 @@ def clock(monkeypatch):
     return sleeps
 
 
+@pytest.mark.parametrize("proxy", [None, "http://proxy.test:8887"])
+def test_github_uses_only_selected_proxy(monkeypatch, proxy):
+    options = {}
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: options.update(kwargs))
+    GitHub(proxy=proxy)
+    assert options["proxy"] == proxy
+    assert options["trust_env"] is False
+    assert options["follow_redirects"] is True
+
+
 def test_pace_across_clients_and_stop_before_quota_runs_out(clock):
     responses = iter([
         httpx.Response(200, json=[]),

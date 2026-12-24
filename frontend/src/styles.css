@@ -41,7 +41,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--text); background: var(--page); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
 body:has(dialog[open]) { overflow: hidden; }
-button, input, textarea { color: inherit; font: inherit; }
+button, input, textarea, select { color: inherit; font: inherit; }
 button, .icon, .links a { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 8px; cursor: pointer; }
 button { border: 1px solid var(--border); background: var(--paper); min-height: 37px; padding: 7px 14px; font-weight: 500; white-space: nowrap; }
 button:hover, .icon:hover, .links a:hover { color: var(--primary); background: var(--tint); }
@@ -89,6 +89,8 @@ main.wrap { padding: 32px 0 56px; }
 .source .import { background: var(--tint); gap: 4px; }
 .source .import:hover { box-shadow: inset 0 0 0 1px var(--primary); }
 .list { overflow: hidden; }
+.pagination { border-top: 1px solid var(--line); padding: 12px clamp(10px, 3vw, 22px); font-size: 13px; color: var(--muted); }
+.pagination button { padding: 6px 10px; min-height: 34px; }
 .toolbar { padding: 0 22px; min-height: 70px; }
 nav { align-self: stretch; gap: clamp(15px, 2vw, 30px); }
 nav button { position: relative; border: 0; border-radius: 0; color: var(--muted); padding: 0; gap: 6px; background: transparent; }
@@ -97,7 +99,9 @@ nav button[aria-pressed=true] { font-weight: 650; }
 nav button[aria-pressed=true]::after { position: absolute; content: ""; height: 2px; inset: auto 0 -1px; background: var(--primary); }
 nav button span { font-size: 12px; line-height: 20px; min-width: 21px; border-radius: 6px; padding: 0 6px; background: var(--page); color: var(--muted); }
 nav button[aria-pressed=true] span { background: var(--tint); color: var(--primary); }
-.search { position: relative; width: 238px; color: var(--muted); }
+.toolbar select { height: 36px; padding: 0 8px; font-size: 13px; background: var(--paper); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.toolbar .actions { min-width: 0; }
+.search { position: relative; min-width: 0; width: 238px; color: var(--muted); }
 .search svg { position: absolute; left: 11px; }
 .search input { color: var(--text); font-size: 13px; padding: 7px 10px 7px 35px; height: 36px; }
 .toolbar .actions button { font-size: 13px; padding: 6px 11px; min-height: 36px; }
@@ -131,12 +135,19 @@ nav button[aria-pressed=true] span { background: var(--tint); color: var(--prima
 dialog { background: var(--paper); color: var(--text); box-shadow: 0 25px 75px #080f2440; border: 1px solid var(--line); border-radius: 16px; width: min(470px, 94%); padding: 0; max-height: 90dvh; }
 dialog::backdrop { background: #0c163a60; }
 .modal-body { padding: 22px 24px 24px; }
+.bot-job { padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.bot-job span { flex: none; color: var(--primary); }
+.bot-job small { margin-top: 4px; }
 .modal-body > .between { margin-bottom: 18px; }
 form label { display: block; margin: 14px 0; color: var(--body); font-size: 13px; font-weight: 500; }
 form label :is(input, textarea, small) { display: block; margin-top: 6px; font-weight: 400; }
 form h3:not(:first-child) { border-top: 1px solid var(--line); padding-top: 20px; margin-top: 20px; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.fields label { margin-bottom: 0; }
+.fields label, form label[for="proxy-url"] { margin-bottom: 0; }
+.proxy-input { margin: 6px 0; font-size: 13px; }
+.proxy-input button { flex: none; }
+.proxy-result { margin-top: 6px; font-size: 13px; color: var(--body); }
+.proxy-choice input { display: inline-block; vertical-align: middle; width: 16px; height: 16px; margin: 0 8px 2px 0; accent-color: var(--primary); }
 footer { justify-content: flex-end; margin-top: 22px; }
 footer .danger { margin-right: auto; }
 .picker { position: relative; border: 1px dashed var(--primary); color: var(--primary); border-radius: 12px; padding: 30px 18px; background: var(--tint); text-align: center; }
@@ -175,7 +186,7 @@ dd { text-align: right; margin: 0; }
   nav button { font-size: 13px; gap: 4px; }
   nav button span { font-size: 11px; min-width: 16px; line-height: 18px; padding: 0 4px; }
   .toolbar .actions { width: 100%; gap: 8px; }
-  .search { width: auto; flex: 1; min-width: 0; }
+  .search { width: auto; flex: 1; }
   .grid { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 13px 14px 10px; }
   .columns { display: none; }
   .identity { gap: 10px; }
@@ -193,7 +204,17 @@ dd { text-align: right; margin: 0; }
   .tools { grid-column: 2; grid-row: 2 / 4; gap: 3px; margin-right: -5px; }
   .modal-body { padding: 16px; }
 }
+@media (max-width: 520px) {
+  header .actions { gap: 3px; }
+  header .plain { margin: 0; padding-inline: 5px; }
+  header .plain::before, header .plain svg { display: none; }
+  .toolbar .actions { flex-wrap: wrap; }
+  .toolbar select { flex: 1; }
+  .search { order: -1; flex-basis: 100%; }
+}
 @media (max-width: 375px) {
+  .brand { font-size: 17px; gap: 5px; }
+  .brand span { width: 26px; height: 26px; }
   .heading button svg, .source .plain svg { display: none; }
   nav button { gap: 2px; font-size: 12px; }
   .tools .icon { width: 30px; }

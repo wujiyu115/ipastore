@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { api, Repo, Settings } from "./api";
+import { api, Repo, Settings, Telegram } from "./api";
 import { Icon } from "./Icon";
 
+const pageSize = 10;
 const tabs = ["全部", "已入源", "需关注", "已停用"] as const;
 type Tab = typeof tabs[number];
-type Panel = "添加仓库" | "上传 IPA" | "设置" | "导入软件源" | "应用详情";
+type Panel = "Telegram" | "添加仓库" | "上传 IPA" | "设置" | "导入软件源" | "应用详情";
 
 function fmtTime(ts: number) {
   if (!ts) return "—";
@@ -29,6 +30,11 @@ function matches(r: Repo, tab: Tab) {
   if (tab === "需关注") return r.enabled && r.last_error;
   if (tab === "已停用") return !r.enabled;
   return true;
+}
+
+function sourceName(r: Repo) {
+  if (!r.is_local) return "GitHub";
+  return r.repo.startsWith("telegram:") ? "Telegram" : "手动上传";
 }
 
 function appName(r: Repo) {
@@ -62,12 +68,102 @@ function Modal({ title, close, busy, children }: {
   </dialog>;
 }
 
+const jobLabels: Record<string, string> = {
+  queued: "排队中", working: "处理中", waiting: "待确认", confirmed: "已确认", done: "成功", failed: "失败", skipped: "跳过",
+};
+
+function telegramPayload(data: FormData) {
+  return { ...Object.fromEntries(data), enabled: data.has("enabled"), use_proxy: data.has("use_proxy"),
+    clear_token: data.has("clear_token"), clear_api_hash: data.has("clear_api_hash") };
+}
+
+function TelegramFields({ disabled, proxy }: { disabled: boolean; proxy?: string }) {
+  const [bot, setBot] = useState<Telegram>();
+  const [loadError, setLoadError] = useState("");
+  const [test, setTest] = useState("");
+  const [testing, setTesting] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let timer: number;
+    async function refresh() {
+      try {
+        const data = await api.telegram();
+        if (active) { setBot(data); setLoadError(""); }
+      } catch (e) {
+        if (active) setLoadError((e as Error).message);
+      }
+      if (active) timer = window.setTimeout(refresh, 5000);
+    }
+    refresh();
+    return () => { active = false; clearTimeout(timer); };
+  }, []);
+  async function check(form: HTMLFormElement) {
+    setTesting(true);
+    setTest("连接中…");
+    try {
+      const me = await api.testTelegram(telegramPayload(new FormData(form)));
+      setTest(`已连接 @${me.username}`);
+    } catch (e) { setTest((e as Error).message); }
+    finally { setTesting(false); }
+  }
+  if (!bot) return <p role="status">{loadError || "加载中…"}</p>;
+  return <>
+    <div className="between">
+      <label className="proxy-choice"><input type="checkbox" name="enabled" defaultChecked={bot.enabled} />启用机器人收包</label>
+      <small role="status">{loadError || bot.status}</small>
+    </div>
+    <small>内置 Bot API 随机器人启停。应用凭据从 <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer">my.telegram.org</a> 获取。</small>
+    <label>API ID<input name="api_id" inputMode="numeric" defaultValue={bot.api_id} placeholder="应用的数字 ID" onChange={() => setTest("")} /></label>
+    <label>API Hash<input name="api_hash" type="password" autoComplete="new-password" onChange={() => setTest("")}
+      placeholder={bot.api_hash_set ? "已设置，留空不修改" : "32 位应用密钥"} /></label>
+    <label className="proxy-choice"><input type="checkbox" name="use_proxy" defaultChecked={bot.use_proxy} onChange={() => setTest("")} />使用代理
+      <small>{proxy ? `Telegram 连接将使用 ${proxy}（支持 HTTP CONNECT 或 SOCKS5）` : "勾选前请在全局设置中填写 HTTP 或 SOCKS5 代理地址。"}</small></label>
+    <label htmlFor="bot-token">Bot Token</label>
+    <div className="actions proxy-input">
+      <input id="bot-token" name="token" type="password" autoComplete="new-password"
+        placeholder={bot.token_set ? "已设置，留空不修改" : "从 @BotFather 获取"} onChange={() => setTest("")} />
+      <button type="button" disabled={disabled || testing} onClick={(e) => check(e.currentTarget.form!)}>测试连接</button>
+    </div>
+    {test && <small role="status">{test}</small>}
+    {bot.token_set && <label className="proxy-choice"><input type="checkbox" name="clear_token" />保存时清除 Token（请先停用）</label>}
+    {bot.api_hash_set && <label className="proxy-choice"><input type="checkbox" name="clear_api_hash" />保存时清除 API Hash（请先停用）</label>}
+    <label>用户 ID 白名单<input name="users" defaultValue={bot.users.join(", ")} placeholder="123456789" />
+      <small>填写数字 ID，多个用逗号分隔。首位用户接收频道通知并确认版本冲突。</small></label>
+    <label>群组 ID（可选）<input name="groups" defaultValue={bot.groups.join(", ")} placeholder="-1001234567890" />
+      <small>只接收这些群内白名单用户发送的文件。</small></label>
+    <label>信任的频道 ID（可选）<input name="channels" defaultValue={bot.channels.join(", ")} placeholder="-1001234567890" />
+      <small>频道消息无法校验个人身份。填入后信任该频道的全部发帖人。</small></label>
+    <div className="fields">
+      <label>文件名或说明关键词<input name="keywords" defaultValue={bot.keywords} placeholder="逗号分隔，留空不限" /></label>
+      <label>单文件上限（MB）<input type="number" name="max_mb" defaultValue={bot.max_mb} min={1} max={4096} required /></label>
+    </div>
+    <footer>
+      {bot.enabled && <button type="button" disabled={disabled || testing} onClick={async () => {
+        try { await api.restartTelegram(); setTest("已请求按已保存的配置重启"); }
+        catch (e) { setTest((e as Error).message); }
+      }}>重启服务</button>}
+      <button className="primary" type="submit" disabled={disabled || testing}>保存设置</button>
+    </footer>
+    <h3>最近收包任务</h3>
+    {!bot.jobs.length && <small>暂无任务。发送或转发 .ipa 文件后，任务会显示在这里。</small>}
+    {bot.jobs.map((job) => <div className="bot-job" key={job.id}>
+      <div className="between"><strong>{job.filename}</strong><span>{jobLabels[job.state]}</span></div>
+      <small>{fmtTime(job.updated_at)} · {fmtSize(job.size)}</small>
+      {job.detail && <small>{job.detail}</small>}
+    </div>)}
+  </>;
+}
+
 export default function App() {
   const [theme, setTheme] = useState(document.documentElement.dataset.theme || "light");
   const [repos, setRepos] = useState<Repo[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [tab, setTab] = useState<Tab>("全部");
+  const [sourceFilter, setSourceFilter] = useState("");
   const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [proxyResult, setProxyResult] = useState("");
+  const proxyInput = useRef<HTMLInputElement>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [selected, setSelected] = useState<Repo | null>(null);
   const [busy, setBusy] = useState("");
@@ -96,8 +192,12 @@ export default function App() {
     setError("");
     setMessage("");
     setFile(null);
+    setProxyResult("");
     setSelected(repo);
     setPanel(next);
+    if (panel === "Telegram" && !next) {
+      api.repos().then(setRepos).catch((e) => setError(`刷新应用失败，${e.message}`));
+    }
   };
 
   async function run(action: string, fn: () => Promise<string>) {
@@ -119,8 +219,15 @@ export default function App() {
   const sourceUrl = `${(settings?.public_base_url || location.origin).replace(/\/+$/, "")}/source.json`;
   const encoded = encodeURIComponent(sourceUrl);
   const keyword = query.trim().toLowerCase();
-  const visible = repos.filter((r) => matches(r, tab) &&
-    [r.repo, r.app_name, r.bundle_id, r.is_local ? "手动上传" : "GitHub"].some((s) => s.toLowerCase().includes(keyword)));
+  const filtered = repos.filter((r) => {
+    const source = sourceName(r);
+    return (!sourceFilter || source === sourceFilter) &&
+      [r.repo, r.app_name, r.bundle_id, source].some((s) => s.toLowerCase().includes(keyword));
+  });
+  const visible = filtered.filter((r) => matches(r, tab));
+  const pages = Math.max(1, Math.ceil(visible.length / pageSize));
+  const currentPage = Math.min(page, pages);
+  const start = (currentPage - 1) * pageSize;
   const storage = repos.reduce((total, r) => total + r.versions_size, 0);
   const disabled = Boolean(busy);
 
@@ -150,28 +257,56 @@ export default function App() {
     });
   }
 
+  async function testProxy() {
+    setBusy("proxy");
+    setError("");
+    setProxyResult("");
+    try {
+      await api.testProxy(proxyInput.current?.value.trim() ?? "");
+      setProxyResult("已通过代理连接 GitHub");
+    } catch (e) {
+      setProxyResult((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const value = (key: string) => String(data.get(key) ?? "").trim();
     run("save", async () => {
+      if (panel === "Telegram") {
+        await api.saveTelegram(telegramPayload(data));
+        return "Telegram 设置已保存";
+      }
       if (panel === "设置") {
         const payload = Object.fromEntries(data);
         if (!value("github_token")) delete payload.github_token;
         setSettings(await api.saveSettings(payload));
+        setRepos(await api.repos());
         return "设置已保存";
       }
-      let text = "匹配规则已保存";
+      const use_proxy = Number(data.has("use_proxy"));
+      let text = "监控设置已保存";
+      let added: Repo | undefined;
       if (panel === "添加仓库") {
-        await api.addRepo(value("repo"), value("pattern"));
+        added = await api.addRepo(value("repo"), value("pattern"), use_proxy);
         text = "已添加仓库，点击刷新可立即检查";
       } else if (panel === "上传 IPA") {
         if (!file || !file.name.toLowerCase().endsWith(".ipa")) throw new Error("请选择 .ipa 文件");
-        const app = await api.upload(file);
-        text = `已上传 ${app.app_name} ${app.version}，${app.enabled ? "已加入软件源" : "当前已停用"}`;
-      } else if (selected) await api.updateRepo(selected.id, { pattern: value("pattern") });
-      setRepos(await api.repos());
-      if (!selected) { setQuery(""); setTab("全部"); }
+        added = await api.upload(file);
+        text = `已上传 ${added.app_name} ${added.version}，${added.enabled ? "已加入软件源" : "当前已停用"}`;
+      } else if (selected) await api.updateRepo(selected.id, { pattern: value("pattern"), use_proxy });
+      const items = await api.repos();
+      setRepos(items);
+      if (added) {
+        setQuery("");
+        setSourceFilter("");
+        setTab("全部");
+        const index = items.findIndex((r) => r.id === added.id);
+        setPage(Math.floor(Math.max(0, index) / pageSize) + 1);
+      }
       return text;
     });
   }
@@ -188,8 +323,15 @@ export default function App() {
 
   const themeLabel = theme === "dark" ? "切换浅色模式" : "切换深色模式";
   const feedback = error && <div role="alert">{error}</div>;
-  const pattern = <label>产物匹配规则<input name="pattern" defaultValue={selected?.pattern ?? "ipa,ios"} />
-    <small>按产物名称匹配关键字，多个关键字用英文逗号分隔。</small></label>;
+  const monitorFields = <>
+    <label>产物匹配规则<input name="pattern" defaultValue={selected?.pattern ?? "ipa,ios"} />
+      <small>按产物名称匹配关键字，多个关键字用英文逗号分隔。</small></label>
+    <label className="proxy-choice"><input type="checkbox" name="use_proxy"
+      defaultChecked={selected ? !!selected.use_proxy : !!settings?.proxy_url}
+      disabled={!settings?.proxy_url && !selected?.use_proxy} />使用代理
+      <small>{settings?.proxy_url ? "检查更新和下载 IPA 都通过代理，连接失败时不切换为直连。" : "请先在设置中填写代理地址。"}</small>
+    </label>
+  </>;
 
   return <>
     <header><div className="wrap between">
@@ -198,6 +340,7 @@ export default function App() {
         <button className="icon" title={themeLabel} aria-label={themeLabel} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
           <Icon name={theme === "dark" ? "sun" : "moon"} size={19} />
         </button>
+        <button className="plain" onClick={() => open("Telegram")} disabled={disabled}>Telegram</button>
         <button className="plain" onClick={() => open("设置")} disabled={disabled || !settings}><Icon name="settings" />设置</button>
       </div>
     </div></header>
@@ -221,26 +364,32 @@ export default function App() {
       {message && <div className="toast" role="status">{message}</div>}
       <section className="list" aria-label="应用列表">
         <div className="toolbar between">
-          <nav aria-label="按状态筛选">{tabs.map((t) => <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
-            {t}<span>{repos.filter((r) => matches(r, t)).length}</span>
+          <nav aria-label="按状态筛选">{tabs.map((t) => <button key={t} aria-pressed={t === tab} onClick={() => { setTab(t); setPage(1); }}>
+            {t}<span>{filtered.filter((r) => matches(r, t)).length}</span>
           </button>)}</nav>
           <div className="actions">
+            <select aria-label="按来源筛选" value={sourceFilter} onChange={(e) => { setSourceFilter(e.target.value); setPage(1); }}>
+              <option value="">全部来源</option>
+              <option>GitHub</option>
+              <option>Telegram</option>
+              <option>手动上传</option>
+            </select>
             <label className="search"><Icon name="search" />
-              <input type="search" aria-label="搜索应用" placeholder="搜索应用、仓库或 ID" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <input type="search" aria-label="搜索应用" placeholder="搜索应用、仓库或 ID" value={query} onChange={(e) => { setQuery(e.target.value); setPage(1); }} />
             </label>
             <button disabled={disabled} onClick={() => refresh()} aria-busy={busy === "refresh"}><Icon name="refresh" size={16} />{busy === "refresh" ? "刷新中" : "全部刷新"}</button>
           </div>
         </div>
         <div className="grid columns" aria-hidden="true"><span>应用 / 来源</span><span>状态</span><span>版本</span><span>最近动态（北京时间）</span><span>IPA 大小</span><span>操作</span></div>
-        {!visible.length && <div className="empty">{!settings ? (error ? "加载失败" : "正在加载…") : !repos.length ? "上传 IPA 或添加 GitHub 仓库即可开始" : "没有符合条件的应用"}</div>}
-        {visible.map((r) => {
+        {!visible.length && <div className="empty">{!settings ? (error ? "加载失败" : "正在加载…") : !repos.length ? "添加 GitHub 仓库、配置 Telegram 或上传 IPA 即可开始" : "没有符合条件的应用"}</div>}
+        {visible.slice(start, start + pageSize).map((r) => {
           const name = appName(r);
           const detail = () => open("应用详情", r);
           const state = status(r);
           return <article className="grid repo" key={r.id}>
             <button className="identity" onClick={detail} disabled={disabled} title={r.bundle_id || r.repo}>
               <Avatar repo={r} />
-              <span><strong>{name}</strong><small>{r.is_local ? "手动上传" : r.repo}</small></span>
+              <span><strong>{name}</strong><small>{r.is_local ? sourceName(r) : `${r.use_proxy ? "代理" : "直连"} · ${r.repo}`}</small></span>
             </button>
             <div className="state"><button className="badge" data-state={state} disabled={disabled} onClick={detail} title={r.last_error || state}>{state}</button></div>
             <div className="version">{r.version || <span className="no-version">—</span>}{r.build && <small>Build {r.build}</small>}</div>
@@ -253,6 +402,13 @@ export default function App() {
             </div>
           </article>;
         })}
+        {pages > 1 && <div className="pagination between" role="navigation" aria-label="应用列表分页">
+          <span aria-live="polite">共 {visible.length} 项 · {currentPage} / {pages} 页</span>
+          <div className="actions">
+            <button disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>上一页</button>
+            <button disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}>下一页</button>
+          </div>
+        </div>}
       </section>
     </main>
     {panel && <Modal title={panel} close={() => open(null)} busy={disabled}>
@@ -262,13 +418,14 @@ export default function App() {
         <a href={`wnq-signtool://addsource?url=${encoded}`}>添加到全能签（备用）<Icon name="external" /></a>
         <a href="/source.json" target="_blank" rel="noreferrer">查看源 JSON<Icon name="external" /></a>
       </div> : <form onSubmit={submit}>
-        {panel === "添加仓库" && <><label>GitHub 仓库<input required name="repo" placeholder="owner/repo 或完整仓库地址" /></label>{pattern}</>}
+        {panel === "Telegram" && <TelegramFields disabled={disabled} proxy={settings?.proxy_url} />}
+        {panel === "添加仓库" && <><label>GitHub 仓库<input required name="repo" placeholder="owner/repo 或完整仓库地址" /></label>{monitorFields}</>}
         {panel === "上传 IPA" && <>
           <label className="picker"><Icon name="upload" size={26} /><strong>{file ? file.name : "选择 IPA 文件"}</strong>
             <small>{file ? `${fmtSize(file.size)} · 点击重新选择` : "从手机或电脑选择 .ipa 文件"}</small>
             <input type="file" aria-label="选择 IPA 文件" accept=".ipa" required disabled={disabled} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           </label>
-          <small>同一 Bundle ID 的手动包会更新到同一应用，最多保留 {settings?.keep_versions || 3} 个版本。已由 GitHub 管理的应用不会被覆盖。</small>
+          <small>同一 Bundle ID 的手动包会更新到同一应用，最多保留 {settings?.keep_versions || 3} 个版本。已由 GitHub 或 Telegram 管理的应用不会被覆盖。</small>
         </>}
         {selected && <>
           <div className="detail"><Avatar repo={selected} /><div><strong>{appName(selected)}</strong><small>{selected.bundle_id || "暂无 Bundle ID"}</small></div></div>
@@ -278,7 +435,7 @@ export default function App() {
             {!selected.is_local && <a className="build-link" href={`https://github.com/${selected.repo}/actions`} target="_blank" rel="noreferrer">查看构建记录 <Icon name="external" size={13} /></a>}
           </div>}
           <dl>
-            <dt>来源</dt><dd>{selected.is_local ? "手动上传" : <a target="_blank" rel="noreferrer" href={`https://github.com/${selected.repo}`}>{selected.repo} <Icon name="external" size={13} /></a>}</dd>
+            <dt>来源</dt><dd>{selected.is_local ? sourceName(selected) : <a target="_blank" rel="noreferrer" href={`https://github.com/${selected.repo}`}>{selected.repo} <Icon name="external" size={13} /></a>}</dd>
             {!!selected.ipa_size && <>
               <dt>IPA 大小</dt><dd>{fmtSize(selected.ipa_size)}</dd>
               <dt>最低系统</dt><dd>{selected.min_os ? `iOS ${selected.min_os}` : "—"}</dd>
@@ -287,7 +444,7 @@ export default function App() {
             </>}
             {!selected.is_local && <><dt>上次检查</dt><dd>{fmtTime(selected.checked_at)}</dd></>}
           </dl>
-          {!selected.is_local && pattern}
+          {!selected.is_local && monitorFields}
         </>}
         {panel === "设置" && settings && <>
           <h3>同步与存储</h3>
@@ -295,6 +452,14 @@ export default function App() {
             <label>轮询间隔（分钟）<input name="poll_minutes" type="number" min="1" defaultValue={settings.poll_minutes || 30} required /></label>
             <label>每个应用保留版本数<input name="keep_versions" type="number" min="1" defaultValue={settings.keep_versions || 3} required /></label>
           </div>
+          <label htmlFor="proxy-url">代理地址（HTTP / HTTPS / SOCKS5）</label>
+          <div className="actions proxy-input">
+            <input ref={proxyInput} id="proxy-url" name="proxy_url" type="url" defaultValue={settings.proxy_url}
+              placeholder="http://192.168.1.2:7890" readOnly={disabled} onChange={() => setProxyResult("")} />
+            <button type="button" disabled={disabled} onClick={testProxy}>{busy === "proxy" ? "测试中…" : "测试连接"}</button>
+          </div>
+          <small>{settings.proxy_configured ? "可在应用详情中切换代理。清空地址后，启用代理的仓库将无法同步。" : "首次保存地址会为现有 GitHub 仓库开启代理，可在应用详情中单独关闭。"}</small>
+          {proxyResult && <div role="status" className="proxy-result">{proxyResult}</div>}
           <label>GitHub Token（私有仓库必填）<input name="github_token" type="password" autoComplete="new-password" placeholder={settings.github_token_set ? "已设置，留空不修改" : "ghp_... 或 github_pat_..."} /></label>
           {settings.github_token_set && <button type="button" className="danger" disabled={disabled} onClick={() => {
             if (window.confirm("清除 Token 后将无法同步私有仓库，确定清除？")) run("clear", async () => {
@@ -310,7 +475,7 @@ export default function App() {
           <label>对外源地址<input name="public_base_url" defaultValue={settings.public_base_url} placeholder="留空使用当前访问地址" /></label>
         </>}
         {feedback}
-        <footer>
+        {panel !== "Telegram" && <footer>
           {selected && <>
             <button type="button" disabled={disabled} className="danger" onClick={() => manage(selected, true)}>删除</button>
             <button type="button" disabled={disabled} onClick={() => manage(selected)}>{selected.enabled ? "停用" : "启用"}</button>
@@ -318,7 +483,7 @@ export default function App() {
           {!selected?.is_local && <button className="primary" type="submit" disabled={disabled || (panel === "上传 IPA" && !file)}>
             {panel === "上传 IPA" ? (disabled ? "上传中…" : "确认上传") : panel === "添加仓库" ? "添加仓库" : "保存设置"}
           </button>}
-        </footer>
+        </footer>}
       </form>}
     </Modal>}
   </>;

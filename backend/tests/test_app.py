@@ -75,6 +75,52 @@ def test_add_update_delete_repo(tmp_path, monkeypatch):
     assert c.get("/api/repos").json()["repos"] == []
 
 
+def test_proxy_defaults_and_overrides(tmp_path, monkeypatch):
+    c = _client(tmp_path, monkeypatch)
+    old = c.post("/api/repos", json={"repo": "me/old"}).json()
+    assert not old["use_proxy"]
+    assert not c.put("/api/settings", json={"proxy_url": ""}).json()["proxy_configured"]
+    url = "http://proxy.test:8887"
+    assert c.put("/api/settings", json={"proxy_url": url}).json()["proxy_url"] == url
+    assert c.get("/api/repos").json()["repos"][0]["use_proxy"] == 1
+    assert c.post("/api/repos", json={"repo": "me/new"}).json()["use_proxy"] == 1
+    assert c.post("/api/repos", json={"repo": "me/direct", "use_proxy": False}).json()["use_proxy"] == 0
+    path = f"/api/repos/{old['id']}"
+    assert c.patch(path, json={"use_proxy": "false"}).status_code == 400
+    assert c.patch(path, json={"use_proxy": 0}).json()["use_proxy"] == 0
+    c.put("/api/settings", json={"proxy_url": ""})
+    c.put("/api/settings", json={"proxy_url": "https://proxy.test:8080"})
+    assert [r["use_proxy"] for r in c.get("/api/repos").json()["repos"]] == [0, 1, 0]
+
+
+def test_proxy_validation_and_connection_test(tmp_path, monkeypatch):
+    import httpx
+
+    c = _client(tmp_path, monkeypatch)
+    path = "/api/settings/test-proxy"
+    for value in ["proxy:1234", "http://", "http://foo:bar@host:3128", "http://a:90000", "http://a/path", 42]:
+        assert c.put("/api/settings", json={"proxy_url": value}).status_code == 400
+        assert c.post(path, json={"proxy_url": value}).status_code == 400
+    assert c.post(path, json={"proxy_url": ""}).status_code == 400
+    proxy = "http://proxy.test:8887"
+
+    def check(url, **kwargs):
+        assert url == "https://api.github.com/"
+        assert kwargs == {"proxy": proxy, "trust_env": False, "timeout": 8}
+        return httpx.Response(200, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", check)
+    assert c.post(path, json={"proxy_url": proxy}).json() == {"ok": True}
+    assert not c.get("/api/settings").json()["proxy_url"]
+
+    def fail(*args, **kwargs):
+        raise httpx.ProxyError("private detail")
+
+    monkeypatch.setattr(httpx, "get", fail)
+    response = c.post(path, json={"proxy_url": proxy})
+    assert response.status_code == 502 and "private detail" not in response.text
+
+
 def test_settings_hides_token(tmp_path, monkeypatch):
     c = _client(tmp_path, monkeypatch)
     r = c.put("/api/settings", json={"source_name": "我的源", "github_token": "ghp_secret"})
@@ -135,6 +181,9 @@ def test_upload_ipa_and_manage_versions(tmp_path, monkeypatch):
     repo = f"/api/repos/{row['id']}"
     assert c.post(repo + "/refresh").status_code == 400
     assert c.patch(repo, json={"pattern": "test"}).status_code == 400
+    assert c.patch(repo, json={"use_proxy": 1}).status_code == 400
+    c.put("/api/settings", json={"proxy_url": "http://proxy.test:8887"})
+    assert not c.get("/api/repos").json()["repos"][0]["use_proxy"]
     monkeypatch.setattr(watcher, "GitHub", lambda *_: pytest.fail("local upload polled"))
     assert watcher.poll_one() == 60
     assert c.post("/api/refresh").status_code == 200
@@ -201,6 +250,7 @@ def test_migrates_legacy_absolute_paths_into_versions(tmp_path, monkeypatch):
     import db
     db.init_db()
     conn = db.get_conn()
+    conn.execute("ALTER TABLE repos DROP COLUMN use_proxy")
     conn.execute(
         "INSERT INTO repos(repo, last_ref, download_key, app_name, ipa_path, icon_path, ipa_size) "
         "VALUES ('me/app','artifact:9','oldkey','Demo','/old/data/ipas/me__app/x.ipa','/old/data/icons/x.png',10)"
@@ -209,7 +259,8 @@ def test_migrates_legacy_absolute_paths_into_versions(tmp_path, monkeypatch):
     conn.close()
     db.init_db()
     conn = db.get_conn()
-    row = conn.execute("SELECT ipa_path, icon_path FROM repos WHERE repo='me/app'").fetchone()
+    row = conn.execute("SELECT ipa_path, icon_path, use_proxy FROM repos WHERE repo='me/app'").fetchone()
+    assert row["use_proxy"] == 0
     assert row["ipa_path"] == "ipas/me__app/x.ipa"
     assert row["icon_path"] == "icons/x.png"
     v = conn.execute("SELECT * FROM versions WHERE repo='me/app'").fetchone()

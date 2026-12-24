@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import ipaddress
+import json
 import os
 import secrets
 import sqlite3
@@ -8,6 +9,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -16,8 +18,10 @@ from fastapi.staticfiles import StaticFiles
 
 import db
 import source
+import telegram_bot
+import telegram_server
 import watcher
-from github import GitHubRateLimit
+from github import API, GitHubRateLimit
 from ipa import IpaError, web_icon
 
 _basic = HTTPBasic(auto_error=False)
@@ -30,6 +34,30 @@ SETTING_KEYS = (
     "poll_minutes",
     "keep_versions",
 )
+
+
+def proxy_url(value) -> str:
+    if not isinstance(value, str):
+        raise HTTPException(400, "代理地址必须是字符串")
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        url = httpx.URL(value)
+        if (url.scheme in ("http", "https", "socks5") and url.host and not url.userinfo
+                and (url.scheme != "socks5" or url.port is not None)
+                and url.raw_path == b"/" and not url.fragment and not any(c.isspace() for c in value)
+                and (url.port is None or 0 < url.port <= 65535)):
+            return str(url)
+    except (httpx.InvalidURL, ValueError):
+        pass
+    raise HTTPException(400, "请填写 HTTP、HTTPS 或 SOCKS5 代理地址，不含账号、密码或路径。SOCKS5 需指定端口")
+
+
+def proxy_flag(value) -> int:
+    if value not in (0, 1):
+        raise HTTPException(400, "use_proxy 必须是 0 或 1")
+    return int(value)
 
 
 def is_lan_client(host: str | None) -> bool:
@@ -100,12 +128,15 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        task = None
+        tasks = []
         if not os.getenv("IPASTORE_DISABLE_WATCHER"):
-            task = asyncio.create_task(watcher.watch_loop())
-        yield
-        if task:
-            task.cancel()
+            tasks = [asyncio.create_task(watcher.watch_loop()), asyncio.create_task(telegram_bot.run())]
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     app = FastAPI(title="IPA Store", lifespan=lifespan)
     app.add_middleware(
@@ -165,6 +196,9 @@ def create_app() -> FastAPI:
         data = {k: db.get_setting(k) for k in SETTING_KEYS}
         data["keep_versions"] = data["keep_versions"] or str(db.keep_versions())
         data["github_token_set"] = bool(db.get_setting("github_token"))
+        proxy = db.get_setting("proxy_url", None)
+        data["proxy_url"] = proxy or ""
+        data["proxy_configured"] = proxy is not None
         return data
 
     @app.get("/api/repos", dependencies=[Depends(require_admin)])
@@ -197,9 +231,10 @@ def create_app() -> FastAPI:
         if repo.count("/") != 1 or any(not part for part in repo.split("/")):
             raise HTTPException(400, "repo 格式应为 owner/name")
         pattern = (payload.get("pattern") or watcher.DEFAULT_PATTERN).strip()
+        use_proxy = proxy_flag(payload.get("use_proxy", bool(db.get_setting("proxy_url"))))
         conn = db.get_conn()
         try:
-            cur = conn.execute("INSERT INTO repos(repo, pattern) VALUES (?,?)", (repo, pattern))
+            cur = conn.execute("INSERT INTO repos(repo, pattern, use_proxy) VALUES (?,?,?)", (repo, pattern, use_proxy))
             conn.commit()
             row = conn.execute("SELECT * FROM repos WHERE id=?", (cur.lastrowid,)).fetchone()
         except sqlite3.IntegrityError:
@@ -213,13 +248,17 @@ def create_app() -> FastAPI:
         fields = {}
         if "enabled" in payload:
             fields["enabled"] = 1 if payload["enabled"] else 0
+        if "use_proxy" in payload:
+            fields["use_proxy"] = proxy_flag(payload["use_proxy"])
         if "pattern" in payload:
             fields["pattern"] = (payload["pattern"] or "").strip()
         if not fields:
             raise HTTPException(400, "nothing to update")
         row = _row_or_404("id", repo_id)
+        if row["is_local"] and "use_proxy" in fields:
+            raise HTTPException(400, "只有 GitHub 仓库可以设置下载代理")
         if row["is_local"] and "pattern" in fields:
-            raise HTTPException(400, "手动上传的应用没有匹配规则")
+            raise HTTPException(400, "只有 GitHub 仓库可以设置产物匹配规则")
         conn = db.get_conn()
         try:
             cols = ", ".join(f"{k}=?" for k in fields)
@@ -250,7 +289,7 @@ def create_app() -> FastAPI:
     async def api_refresh_repo(repo_id: int):
         row = _row_or_404("id", repo_id)
         if row["is_local"]:
-            raise HTTPException(400, "请上传新的 IPA 更新此应用")
+            raise HTTPException(400, "请从原来源发送或上传新的 IPA 更新此应用")
         await asyncio.to_thread(watcher.sync_repo, row)
         return dict(_row_or_404("id", repo_id))
 
@@ -259,12 +298,69 @@ def create_app() -> FastAPI:
         await asyncio.to_thread(watcher.sync_all)
         return list_repos()
 
+    @app.get("/api/telegram", dependencies=[Depends(require_admin)])
+    def api_telegram():
+        return telegram_bot.status()
+
+    @app.put("/api/telegram", dependencies=[Depends(require_admin)])
+    async def api_save_telegram(payload: dict):
+        try:
+            cfg = telegram_bot.validate(payload)
+        except (ValueError, telegram_server.ServerError) as e:
+            raise HTTPException(400, str(e)) from e
+        if cfg != telegram_bot.config():
+            db.set_setting("telegram", json.dumps(cfg))
+            db.set_setting("telegram_status", "正在应用设置")
+            telegram_server.restart.set()
+        return telegram_bot.status()
+
+    @app.post("/api/telegram/restart", dependencies=[Depends(require_admin)])
+    async def api_restart_telegram():
+        if not telegram_bot.config()["enabled"]:
+            raise HTTPException(400, "请先启用机器人")
+        db.set_setting("telegram_status", "正在重启 Bot API")
+        telegram_server.restart.set()
+        return {"ok": True}
+
+    @app.post("/api/telegram/test", dependencies=[Depends(require_admin)])
+    async def api_test_telegram(payload: dict):
+        try:
+            cfg = telegram_bot.validate({**payload, "enabled": False})
+            telegram_bot.check_credentials(cfg)
+            async with telegram_server.test_connection(cfg), httpx.AsyncClient(trust_env=False) as client:
+                me = await telegram_bot.call(client, cfg, "getMe")
+            return {"username": me["username"]}
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except (telegram_bot.BotError, telegram_server.ServerError) as e:
+            raise HTTPException(502, str(e)) from e
+        except OSError as e:
+            raise HTTPException(502, "本地 Bot API 启动失败，请检查镜像和目录权限") from e
+
     @app.get("/api/settings", dependencies=[Depends(require_admin)])
     def api_get_settings():
         return settings_payload()
 
+    @app.post("/api/settings/test-proxy", dependencies=[Depends(require_admin)])
+    def api_test_proxy(payload: dict):
+        url = proxy_url(payload.get("proxy_url", ""))
+        if not url:
+            raise HTTPException(400, "请先填写代理地址")
+        try:
+            response = httpx.get(API + "/", proxy=url, trust_env=False, timeout=8)
+            response.raise_for_status()
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"代理访问 GitHub 失败（{type(e).__name__}）") from e
+        return {"ok": True}
+
     @app.put("/api/settings", dependencies=[Depends(require_admin)])
-    def api_put_settings(payload: dict):
+    async def api_put_settings(payload: dict):
+        if "proxy_url" in payload:
+            address = proxy_url(payload["proxy_url"])
+            changed = address != db.get_setting("proxy_url")
+            db.set_proxy_url(address)
+            if changed and telegram_bot.config()["use_proxy"]:
+                telegram_server.restart.set()
         for key in SETTING_KEYS:
             if key in payload:
                 db.set_setting(key, str(payload[key] or ""))

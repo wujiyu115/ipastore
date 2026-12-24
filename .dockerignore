@@ -5,5 +5,8 @@
 **/*.pyc
 **/.pytest_cache
 backend/data
+data
+telegram-data
+.env
 .git
 logs

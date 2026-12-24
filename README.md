@@ -40,8 +40,10 @@
 
 ## 工作方式
 
-- 后台可添加多个监听仓库（`owner/repo`），可选 `pattern`（逗号分隔的产物名关键字，默认 `ipa,ios`）。
-- 在后台「上传 IPA」选择文件并上传。手动包按 Bundle ID 管理，复用版本保留设置，可停用或删除，不参与 GitHub 刷新。相同文件和已由 GitHub 管理的 Bundle ID 会被拒绝。已启用的应用会立即加入同一个软件源。
+- 后台可添加多个监听仓库（`owner/repo`），可选 `pattern`（逗号分隔的产物名关键字，默认 `ipa,ios`）。管理列表每页 10 项，可按来源（GitHub、Telegram、手动上传）、状态和关键词组合筛选。状态计数随来源和关键词更新。
+- 在「设置」填写容器可访问的 HTTP、HTTPS 或 SOCKS5 代理地址（不含账号密码，SOCKS5 需指定端口），点击「测试连接」可在保存前验证 GitHub API 连通性。首次保存地址会为现有 GitHub 仓库开启代理，有地址时新增仓库默认开启。可在添加仓库时或应用详情中单独切换，之后更换地址会保留各仓库的选择。
+- 轮询、手动刷新和产物下载使用同一仓库的代理设置，忽略容器的代理环境变量。代理失败或清空地址时，已开启代理的仓库会报错，已有 IPA 仍可下载。
+- 在后台「上传 IPA」选择文件并上传。手动包按 Bundle ID 管理，复用版本保留设置，可停用或删除，不参与 GitHub 刷新。相同文件和已由 GitHub 或 Telegram 管理的 Bundle ID 会被拒绝。已启用的应用会立即加入同一个软件源。
 - `versionDescription` 首行显示本地更新时间，Actions 包另列产物创建时间和提交短 SHA，Release 包另列附件更新时间和标签。手动上传的包只显示上传时间和可用的 Build 号。`versionDate` 优先使用 GitHub 产物时间，没有时使用本地更新时间，均为北京时间。
 - 每次轮询比较最近 5 个 Release 的 `.ipa` 附件和成功构建的 Actions 产物，按时间取最新。
 - Actions 按仓库从新到旧分页查询产物，每页 100 条，跳过过期和名称不匹配的项。只对可能更新的候选包查询构建状态，找到匹配的成功构建后停止。清理任务不会挤掉旧构建。
@@ -67,6 +69,28 @@ cd backend && PORT=6101 .venv/bin/python run_prod.py
 # 前端（dev 代理到 6101）
 cd frontend && bun install && bun run dev
 ```
+
+## Telegram 机器人收包（可选）
+
+IPAStore 主动调用本地 [Telegram Bot API](https://core.telegram.org/bots/api#using-a-local-bot-api-server) 的 `getUpdates`。无需公网入口、Webhook 或个人账号会话。只处理机器人收到的新消息，无法扫描历史记录。第三方频道不能加入机器人时，可将允许转发的 IPA 转发到机器人私聊。
+
+### 单容器部署和设置
+
+IPAStore 镜像内置 `telegram-bot-api` 和 `proxychains-ng`。Unraid 直接更新原 IPAStore 模板的镜像，保留现有数据和缓存挂载，只需发布 6101。Bot API 仅监听容器内的 `127.0.0.1:8081`，随机器人启停，异常退出后自动重试。一个机器人只运行一个 IPAStore 实例，使用单个 Uvicorn worker。
+
+1. 在 [@BotFather](https://t.me/BotFather) 通过 `/newbot` 创建专用机器人。在 [my.telegram.org/apps](https://my.telegram.org/apps) 获取 API ID 和 API Hash。已有机器人请先停止其他轮询并移除 Webhook，若曾使用云端 Bot API，请按[官方迁移说明](https://github.com/tdlib/telegram-bot-api#moving-a-bot-to-a-local-server)先在云端执行 `logOut`。
+2. 需要代理时，在全局「设置」填写 `http://代理主机:端口` 或 `socks5://代理主机:端口`。Telegram 支持 HTTP CONNECT 和 SOCKS5，不支持 HTTPS 代理。全局测试连接检查 GitHub，可在 Telegram 面板单独测试机器人。
+3. 打开 **Telegram**，填写 API ID、API Hash 和 Bot Token，按需勾选「使用代理」。该开关只对 Bot API 进程生效，GitHub 仍按每个仓库的开关选择。代理不可用时不会回退直连。
+4. 点击「测试连接」通过本地服务调用 `getMe`。未启用时会临时启动服务，测试结束即停止。填写数字用户 ID 白名单，勾选启用后保存。每位用户先私聊机器人发送 `/start`，随后即可发送或转发 `.ipa` 文件。
+
+API Hash 和 Bot Token 保存后不会回显，留空保留原值。凭据保存在 SQLite，Bot API 会话和下载缓存在 `DATA_DIR/telegram`，目录名可能包含 Token。请限制管理页面、目录及备份的访问权限。清除面板凭据不会销毁本地会话，泄露时请在 BotFather 撤销 Token。
+
+- 群组需要同时填写负数群 ID 和发送者的用户 ID。要接收普通群文件，机器人需有读取群消息的权限，可使用管理员权限或在 BotFather 调整群隐私模式。
+- 频道通过负数频道 ID 单独授权，机器人需能读取频道消息。频道会信任该频道的全部发帖人，只将反馈和确认按钮发给用户白名单第一人。只添加可信频道。
+- 关键词匹配文件名和说明，多个词以逗号分隔，命中任一即可。默认单文件上限 2048 MB，可配置至 4096 MB。下载前检查空间并预留 512 MB，跨目录复制期间还需要容纳临时副本。
+- 任务写入 SQLite，重启后恢复。面板展示最近 30 条任务。通过消息通知排队、下载、校验、入库或失败。`getFile` 不提供实时下载百分比。Telegram 暂存未取走的更新最长约 24 小时。
+- `file_unique_id` 和 SHA-256 去重。同一来源的更高数字版本或构建号自动更新。版本相同、较低、无法比较或来源变化时，需在 Telegram 确认更新或忽略。确认更新会将收到的版本设为当前版本，仍按保留数量清理历史。未处理任务约 24 小时后过期并清理暂存包。
+- 手动上传或 GitHub 管理的同一 Bundle ID 不会被机器人覆盖。停用 Telegram 应用后不再接收该应用的更新。请仅信任已核实的文件，解析成功不代表应用安全。
 
 ## 部署
 

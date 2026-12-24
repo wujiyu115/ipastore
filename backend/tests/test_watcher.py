@@ -160,9 +160,10 @@ def test_rate_limit_keeps_repo_due_for_retry(env):
     assert _row()["last_error"] == ""
 
 
-def test_sync_all_reuses_and_closes_one_client(env, monkeypatch):
+def test_sync_all_reuses_and_closes_clients_by_route(env, monkeypatch):
+    db.set_proxy_url("http://proxy.test:8080")
     conn = db.get_conn()
-    conn.execute("INSERT INTO repos(repo) VALUES ('me/second')")
+    conn.execute("INSERT INTO repos(repo, use_proxy) VALUES ('me/second', 1), ('me/direct', 0)")
     conn.commit()
     conn.close()
     clients = []
@@ -170,8 +171,9 @@ def test_sync_all_reuses_and_closes_one_client(env, monkeypatch):
     class EmptyGH:
         credential = b"empty-test"
 
-        def __init__(self, token):
+        def __init__(self, token, *, proxy):
             clients.append(self)
+            self.proxy = proxy
             self.calls = []
             self.closed = False
 
@@ -185,9 +187,40 @@ def test_sync_all_reuses_and_closes_one_client(env, monkeypatch):
 
     monkeypatch.setattr(watcher, "GitHub", EmptyGH)
     watcher.sync_all()
-    assert len(clients) == 1
-    assert len(clients[0].calls) == 4
-    assert clients[0].closed
+    proxied, direct = clients
+    assert proxied.proxy == "http://proxy.test:8080" and len(proxied.calls) == 4
+    assert direct.proxy is None and len(direct.calls) == 2
+    assert all("me/direct" in path for path in direct.calls)
+    assert proxied.closed and direct.closed
+
+
+def test_poll_and_download_use_saved_route_without_direct_retry(env, monkeypatch):
+    import httpx
+
+    stale = _row()
+    db.set_proxy_url("http://proxy.test:8080")
+    routes = []
+
+    class ProxiedGH(SyncGH):
+        def __init__(self, token, *, proxy):
+            routes.append(proxy)
+            super().__init__(_artifact_zip(env))
+
+        def download(self, url, dest, accept=""):
+            raise httpx.ProxyError("proxy offline")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(watcher, "GitHub", ProxiedGH)
+    watcher.sync_repo(stale)
+    assert "代理请求失败" in _row()["last_error"]
+    watcher.poll_one()
+    assert routes == ["http://proxy.test:8080"] * 2
+    db.set_proxy_url("")
+    watcher.poll_one()
+    assert "填写代理地址" in _row()["last_error"]
+    assert len(routes) == 2
 
 
 def test_sync_repo_records_error(env):

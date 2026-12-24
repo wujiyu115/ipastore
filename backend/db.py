@@ -7,10 +7,30 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS telegram_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot_id INTEGER NOT NULL,
+    update_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    origin TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    unique_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued',
+    detail TEXT NOT NULL DEFAULT '',
+    base_key TEXT NOT NULL DEFAULT '',
+    digest TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    UNIQUE(bot_id, update_id)
+);
+CREATE INDEX IF NOT EXISTS telegram_files ON telegram_jobs(bot_id, unique_id);
 CREATE TABLE IF NOT EXISTS repos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     repo TEXT NOT NULL UNIQUE,
     is_local INTEGER NOT NULL DEFAULT 0,
+    use_proxy INTEGER NOT NULL DEFAULT 0,
     enabled INTEGER NOT NULL DEFAULT 1,
     pattern TEXT NOT NULL DEFAULT 'ipa,ios',
     last_ref TEXT NOT NULL DEFAULT '',
@@ -90,8 +110,10 @@ def init_db() -> None:
     conn = get_conn()
     try:
         conn.executescript(SCHEMA)
-        if not any(r["name"] == "is_local" for r in conn.execute("PRAGMA table_info(repos)")):
-            conn.execute("ALTER TABLE repos ADD COLUMN is_local INTEGER NOT NULL DEFAULT 0")
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(repos)")}
+        for column in ("is_local", "use_proxy"):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE repos ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(versions)")}
         for column in ("artifact_time", "revision"):
             if column not in columns:
@@ -141,6 +163,18 @@ def set_setting(key: str, value: str) -> None:
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (key, value),
         )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_proxy_url(url: str) -> None:
+    conn = get_conn()
+    try:
+        # Only the first setup opts existing GitHub repos in. Preserve overrides on later edits.
+        if not conn.execute("UPDATE settings SET value=? WHERE key='proxy_url'", (url,)).rowcount and url:
+            conn.execute("INSERT INTO settings(key,value) VALUES ('proxy_url',?)", (url,))
+            conn.execute("UPDATE repos SET use_proxy=1 WHERE is_local=0")
         conn.commit()
     finally:
         conn.close()

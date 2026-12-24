@@ -2,6 +2,7 @@ export type Repo = {
   id: number;
   repo: string;
   is_local: number;
+  use_proxy: number;
   enabled: number;
   pattern: string;
   last_ref: string;
@@ -22,6 +23,21 @@ export type Repo = {
   versions_size: number;
 };
 
+export type Telegram = {
+  enabled: boolean;
+  token_set: boolean;
+  api_id: string;
+  api_hash_set: boolean;
+  use_proxy: boolean;
+  users: number[];
+  groups: number[];
+  channels: number[];
+  keywords: string;
+  max_mb: number;
+  status: string;
+  jobs: { id: number; filename: string; size: number; state: string; detail: string; updated_at: number }[];
+};
+
 export type Settings = {
   source_name: string;
   source_identifier: string;
@@ -31,6 +47,8 @@ export type Settings = {
   poll_minutes: string;
   keep_versions: string;
   github_token_set: boolean;
+  proxy_url: string;
+  proxy_configured: boolean;
 };
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -56,14 +74,24 @@ export const api = {
   upload: (file: File) => req<Repo>("/api/upload", {
     method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
   }),
-  addRepo: (repo: string, pattern: string) =>
-    req<Repo>("/api/repos", { method: "POST", body: JSON.stringify({ repo, pattern }) }),
-  updateRepo: (id: number, patch: Partial<Pick<Repo, "enabled" | "pattern">>) =>
+  addRepo: (repo: string, pattern: string, use_proxy: number) =>
+    req<Repo>("/api/repos", { method: "POST", body: JSON.stringify({ repo, pattern, use_proxy }) }),
+  updateRepo: (id: number, patch: Partial<Pick<Repo, "enabled" | "pattern" | "use_proxy">>) =>
     req<Repo>(`/api/repos/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteRepo: (id: number) => req<{ ok: boolean }>(`/api/repos/${id}`, { method: "DELETE" }),
   refreshRepo: (id: number) => req<Repo>(`/api/repos/${id}/refresh`, { method: "POST" }),
   refreshAll: () => req<{ repos: Repo[] }>("/api/refresh", { method: "POST" }).then((d) => d.repos),
+  telegram: () => req<Telegram>("/api/telegram"),
+  saveTelegram: (payload: Record<string, unknown>) =>
+    req<Telegram>("/api/telegram", { method: "PUT", body: JSON.stringify(payload) }),
+  testTelegram: (payload: Record<string, unknown>) => req<{ username: string }>("/api/telegram/test", {
+    method: "POST", body: JSON.stringify(payload),
+  }),
+  restartTelegram: () => req<{ ok: boolean }>("/api/telegram/restart", { method: "POST" }),
   settings: () => req<Settings>("/api/settings"),
+  testProxy: (proxy_url: string) => req<{ ok: boolean }>("/api/settings/test-proxy", {
+    method: "POST", body: JSON.stringify({ proxy_url }),
+  }),
   saveSettings: (payload: Record<string, unknown>) =>
     req<Settings>("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
 };

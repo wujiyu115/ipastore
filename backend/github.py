@@ -72,13 +72,14 @@ def _repo_cache(credential: bytes, repo: str) -> dict:
 
 
 class GitHub:
-    def __init__(self, token: str = "", transport: httpx.BaseTransport | None = None):
+    def __init__(self, token: str = "", transport: httpx.BaseTransport | None = None, *, proxy: str | None = None):
         self.credential = hashlib.sha256(token.encode()).digest()
         headers = {"User-Agent": UA, "Accept": "application/vnd.github+json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         self._client = httpx.Client(
             timeout=120, follow_redirects=True, headers=headers, transport=transport,
+            proxy=proxy, trust_env=False,
             event_hooks={"request": [_pace], "response": [_check_quota]},
         )
 

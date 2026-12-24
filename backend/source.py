@@ -40,7 +40,9 @@ def build_source(base_url: str) -> dict:
         if details:
             description.append(" · ".join(details))
         name = r["app_name"] or r["repo"].split("/")[-1]
-        origin = "手动上传" if r["is_local"] else r["repo"]
+        origin = r["repo"]
+        if r["is_local"]:
+            origin = "Telegram" if origin.startswith("telegram:") else "手动上传"
         apps.append({
             "name": name,
             "bundleIdentifier": r["bundle_id"],
