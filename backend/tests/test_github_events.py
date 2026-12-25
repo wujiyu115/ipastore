@@ -19,6 +19,7 @@ CFG = {'account_id': 'a' * 32, 'queue_id': 'b' * 32, 'token': 'secret-for-queue'
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(events, 'GITHUB_OWNER', 'me')
     monkeypatch.setattr(events, 'pending', asyncio.Event())
     monkeypatch.setattr(events, 'changed', asyncio.Event())
     monkeypatch.setattr(events, '_last_ok', 0)
@@ -49,6 +50,7 @@ def test_settings_are_optional_and_never_return_queue_token(client):
 
 
 def test_pull_commits_before_ack_coalesces_and_uses_existing_ingest(client, tmp_path):
+    events.pending.clear()
     events.save(CFG)
     with closing(db.get_conn()) as conn, conn:
         conn.execute("INSERT INTO repos(repo,enabled) VALUES ('me/off',0)")
@@ -105,6 +107,62 @@ def test_event_during_download_and_rate_limit_survive(client, monkeypatch):
     assert watcher.next_event() is None and not row()['event_at']
 
 
+def test_new_repo_wakes_idle_worker_without_cloudflare(client, tmp_path, monkeypatch):
+    client.delete(f"/api/repos/{row()['id']}")
+    gh = SyncGH(_artifact_zip(tmp_path))
+    monkeypatch.setattr(watcher, 'GitHub', lambda *args, **kwargs: gh)
+    monkeypatch.setattr(gh, 'close', lambda: None, raising=False)
+
+    async def run():
+        task = asyncio.create_task(watcher.event_loop())
+        try:
+            await asyncio.sleep(0)
+            assert not events.pending.is_set()
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app), base_url='http://test') as api:
+                result = await api.post('/api/repos', json={'repo': 'me/app'})
+                assert result.status_code == 200
+            while not row()['checked_at']:
+                await asyncio.sleep(0.01)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(asyncio.wait_for(run(), 3))
+    assert not row()['event_at'] and row()['last_ref'] == 'artifact:2'
+    assert watcher.next_event() is None and gh.download_calls == 1
+
+
+def test_first_check_survives_pause_and_restart(client):
+    assert watcher.poll_one() == 60
+    item = watcher.next_event()
+    assert item['id'] == row()['id']
+    events.pending.clear()
+    client.patch(f"/api/repos/{item['id']}", json={'enabled': False})
+    assert watcher.next_event() is None
+    client.patch(f"/api/repos/{item['id']}", json={'enabled': True})
+    assert events.pending.is_set()
+    db.init_db()
+    assert watcher.next_event()['id'] == item['id']
+
+
+def test_daily_fallback_before_first_event_and_normal_retry_on_error(client, monkeypatch):
+    events.save(CFG)
+    names = []
+    monkeypatch.setattr(watcher, 'sync_repo', lambda repo: names.append(repo['repo']))
+    now = time.time()
+    events._last_ok = now
+    assert client.get('/api/settings').json()['github_events']['owner'] == 'me'
+    with closing(db.get_conn()) as conn, conn:
+        conn.execute("UPDATE repos SET repo='Me/app', checked_at=?", (now - 86300,))
+    assert watcher.poll_one() == 60 and not names
+    watcher._update('Me/app', checked_at=now - 86401)
+    watcher.poll_one()
+    assert names == ['Me/app']
+    watcher._update('Me/app', checked_at=now - 1801, last_error='download failed')
+    watcher.poll_one()
+    assert names == ['Me/app', 'Me/app']
+
+
 def test_queue_failure_preserves_local_work_and_falls_back(client, monkeypatch):
     events.save(CFG)
     names = []
@@ -113,15 +171,16 @@ def test_queue_failure_preserves_local_work_and_falls_back(client, monkeypatch):
     events._last_ok = now
     watcher._update('me/app', checked_at=now - 3600, event_at=now - 3600)
     assert watcher.poll_one() == 60 and not names
-    watcher._update('me/app', checked_at=now - 21601)
+    watcher._update('me/app', checked_at=now - 86401)
     watcher.poll_one()
     assert names == ['me/app']
     watcher._update('me/app', checked_at=now - 3600)
-    client.post('/api/repos', json={'repo': 'another/uncovered'})
+    client.post('/api/repos', json={'repo': 'me-other/uncovered'})
+    watcher._update('me-other/uncovered', checked_at=now - 1801, event_at=now - 3600)
     watcher.poll_one()
-    assert names[-1] == 'another/uncovered'
+    assert names[-1] == 'me-other/uncovered'
     events._error = 'Cloudflare HTTP 403'
-    watcher._update('another/uncovered', checked_at=now)
+    watcher._update('me-other/uncovered', checked_at=now)
     watcher.poll_one()
     assert names[-1] == 'me/app'
     events._error = ''

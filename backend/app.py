@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
+from anyio import from_thread
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -245,6 +246,7 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "该仓库已在监听列表")
         finally:
             conn.close()
+        from_thread.run_sync(github_events.pending.set)
         return dict(row)
 
     @app.patch("/api/repos/{repo_id}", dependencies=[Depends(require_admin)])
@@ -273,6 +275,8 @@ def create_app() -> FastAPI:
             row = conn.execute("SELECT * FROM repos WHERE id=?", (repo_id,)).fetchone()
         finally:
             conn.close()
+        if row["enabled"] and not row["is_local"] and not row["checked_at"]:
+            from_thread.run_sync(github_events.pending.set)
         return dict(row)
 
     @app.delete("/api/repos/{repo_id}", dependencies=[Depends(require_admin)])

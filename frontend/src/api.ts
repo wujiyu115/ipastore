@@ -51,6 +51,7 @@ export type Settings = {
   github_token_set: boolean;
   github_events: {
     enabled: boolean;
+    owner: string;
     account_id: string;
     queue_id: string;
     token_set: boolean;

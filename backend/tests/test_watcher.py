@@ -131,6 +131,7 @@ def test_poll_one_staggers_enabled_repos_and_accounts_for_sync_time(env, monkeyp
     conn = db.get_conn()
     conn.execute("INSERT INTO repos(repo, enabled) VALUES ('me/off', 0)")
     conn.executemany("INSERT INTO repos(repo) VALUES (?)", [(f"me/{n}",) for n in range(9)])
+    conn.execute("UPDATE repos SET checked_at=1")
     conn.commit()
     conn.close()
     calls = []

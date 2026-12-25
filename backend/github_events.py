@@ -1,6 +1,7 @@
 """Pull repository names from Cloudflare Queues. GitHub remains the source of truth."""
 import asyncio
 import json
+import os
 import re
 import time
 from contextlib import closing
@@ -10,6 +11,8 @@ import httpx
 import db
 
 PULL_SECONDS = 20
+# Match the account accepted by worker/wrangler.toml.
+GITHUB_OWNER = os.getenv("GITHUB_OWNER", "wujiyu115").strip().lower()
 DEFAULTS = {"enabled": False, "account_id": "", "queue_id": "", "token": ""}
 changed = asyncio.Event()
 pending = asyncio.Event()
@@ -28,7 +31,7 @@ def healthy():
 def status():
     cfg = config()
     cfg["token_set"] = bool(cfg.pop("token"))
-    return {**cfg, "connected": healthy(), "last_ok": _last_ok, "error": _error}
+    return {**cfg, "owner": GITHUB_OWNER, "connected": healthy(), "last_ok": _last_ok, "error": _error}
 
 
 def save(payload):

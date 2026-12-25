@@ -60,7 +60,9 @@ def sync_repo(row, gh=None, *, clients=None, event=False) -> None:
             current = conn.execute("SELECT * FROM repos WHERE id=? AND is_local=0", (row["id"],)).fetchone()
         finally:
             conn.close()
-        if not current or (event and not (current["enabled"] and current["event_pending"])):
+        if not current or (event and not current["enabled"]):
+            return
+        if event and current["checked_at"] and not current["event_pending"]:
             return
         _sync_repo(current, gh, clients)
         if current["event_pending"]:
@@ -225,7 +227,7 @@ def sync_all() -> None:
 
 
 def poll_one() -> float:
-    """Poll uncovered repos normally; keep a six-hour safety check for verified event sources."""
+    """New repos and pending notifications are handled immediately by event_loop."""
     try:
         minutes = float(get_setting("poll_minutes", "30") or 30)
     except ValueError:
@@ -235,13 +237,15 @@ def poll_one() -> float:
     try:
         if github_events.healthy():
             row = conn.execute(
-                "SELECT *, checked_at + CASE WHEN event_at>0 AND last_error='' THEN 21600 ELSE ? END AS due "
-                "FROM repos WHERE enabled=1 AND is_local=0 ORDER BY due, id LIMIT 1", (period,)
+                "SELECT *, checked_at + CASE WHEN substr(repo, 1, instr(repo, '/') - 1) = ? COLLATE NOCASE "
+                "AND last_error='' THEN 86400 ELSE ? END AS due FROM repos "
+                "WHERE enabled=1 AND is_local=0 AND checked_at>0 AND event_pending=0 ORDER BY due, id LIMIT 1",
+                (github_events.GITHUB_OWNER, period),
             ).fetchone()
         else:
             row = conn.execute(
                 "SELECT *, COUNT(*) OVER () AS enabled_count FROM repos WHERE enabled=1 AND is_local=0 "
-                "ORDER BY checked_at, id LIMIT 1"
+                "AND checked_at>0 AND event_pending=0 ORDER BY checked_at, id LIMIT 1"
             ).fetchone()
     finally:
         conn.close()
@@ -262,8 +266,8 @@ def poll_one() -> float:
 def next_event():
     conn = get_conn()
     try:
-        return conn.execute("SELECT id FROM repos WHERE enabled=1 AND is_local=0 AND event_pending=1 "
-                            "ORDER BY event_at, id LIMIT 1").fetchone()
+        return conn.execute("SELECT id FROM repos WHERE enabled=1 AND is_local=0 "
+                            "AND (event_pending=1 OR checked_at=0) ORDER BY event_at, id LIMIT 1").fetchone()
     finally:
         conn.close()
 

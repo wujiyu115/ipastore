@@ -165,7 +165,9 @@ export default function App() {
   const [proxyResult, setProxyResult] = useState("");
   const proxyInput = useRef<HTMLInputElement>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
-  const [selected, setSelected] = useState<Repo | null>(null);
+  const [selectedId, setSelectedId] = useState<number>();
+  const selected = repos.find((r) => r.id === selectedId);
+  const initialCheck = repos.some((r) => r.enabled && !r.is_local && !r.checked_at);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -183,7 +185,7 @@ export default function App() {
     }).catch((e) => setError(`加载失败，${e.message}`));
   }, []);
   useEffect(() => {
-    if (!settings?.github_events.enabled) return;
+    if (!settings?.github_events.enabled && !initialCheck) return;
     let active = true;
     const id = window.setInterval(async () => {
       if (document.hidden) return;
@@ -193,7 +195,7 @@ export default function App() {
       } catch { /* A temporary outage should not discard the current list or form. */ }
     }, 20000);
     return () => { active = false; clearInterval(id); };
-  }, [settings?.github_events.enabled]);
+  }, [settings?.github_events.enabled, initialCheck]);
   useEffect(() => {
     if (!message) return;
     const id = window.setTimeout(() => setMessage(""), 4000);
@@ -205,7 +207,7 @@ export default function App() {
     setMessage("");
     setFile(null);
     setProxyResult("");
-    setSelected(repo);
+    setSelectedId(repo?.id);
     setPanel(next);
     if (panel === "Telegram" && !next) {
       api.repos().then(setRepos).catch((e) => setError(`刷新应用失败，${e.message}`));
@@ -306,7 +308,7 @@ export default function App() {
       let added: Repo | undefined;
       if (panel === "添加仓库") {
         added = await api.addRepo(value("repo"), value("pattern"), use_proxy);
-        text = "已添加仓库，点击刷新可立即检查";
+        text = "已添加仓库，正在后台检查最新版本";
       } else if (panel === "上传 IPA") {
         if (!file || !file.name.toLowerCase().endsWith(".ipa")) throw new Error("请选择 .ipa 文件");
         added = await api.upload(file);
@@ -336,6 +338,8 @@ export default function App() {
   }
 
   const events = settings?.github_events;
+  const eventDriven = events?.connected && selected && !selected.last_error &&
+    selected.repo.split("/")[0].toLowerCase() === events.owner;
   const themeLabel = theme === "dark" ? "切换浅色模式" : "切换深色模式";
   const feedback = error && <div role="alert">{error}</div>;
   const monitorFields = <>
@@ -459,7 +463,8 @@ export default function App() {
             </>}
             {!selected.is_local && <>
               <dt>上次检查</dt><dd>{fmtTime(selected.checked_at)}</dd>
-              <dt>检查方式</dt><dd>{selected.event_pending ? "收到事件，等待检查" : events?.connected && selected.event_at && !selected.last_error ? "GitHub 事件 + 6 小时兜底" : "定时轮询"}</dd>
+              <dt>检查方式</dt><dd>{!selected.enabled ? "已停用" : !selected.checked_at ? "首次检查中" :
+                selected.event_pending ? "收到事件，等待检查" : eventDriven ? "GitHub 事件 + 24 小时兜底" : "定时轮询"}</dd>
               {!!selected.event_at && <><dt>上次事件</dt><dd>{fmtTime(selected.event_at)}</dd></>}
             </>}
           </dl>
@@ -489,7 +494,7 @@ export default function App() {
           {events && <>
             <h3>GitHub 事件通知</h3>
             <label className="proxy-choice"><input type="checkbox" name="cf_enabled" defaultChecked={events.enabled} />启用 Cloudflare Queues
-              <small>每 20 秒拉取一次。收到事件的仓库每 6 小时兜底检查，其他仓库和队列异常时仍按原间隔轮询。</small>
+              <small>每 20 秒拉取一次。{events.owner} 的仓库每 24 小时兜底检查，请确保 GitHub App 已授权。其他仓库、同步报错或队列异常时按常规间隔轮询。</small>
             </label>
             {events.enabled && <small role="status">{events.error || (events.connected ? `队列已连接 · 上次拉取 ${fmtTime(events.last_ok)}` : "等待队列连接")}</small>}
             <label>Cloudflare Account ID<input name="cf_account" defaultValue={events.account_id} placeholder="32 位账户 ID" /></label>

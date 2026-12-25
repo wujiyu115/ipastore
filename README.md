@@ -47,7 +47,7 @@
 - `versionDescription` 首行显示本地更新时间，Actions 包另列产物创建时间和提交短 SHA，Release 包另列附件更新时间和标签。手动上传的包只显示上传时间和可用的 Build 号。`versionDate` 优先使用 GitHub 产物时间，没有时使用本地更新时间，均为北京时间。
 - 每次轮询比较最近 5 个 Release 的 `.ipa` 附件和成功构建的 Actions 产物，按时间取最新。
 - Actions 按仓库从新到旧分页查询产物，每页 100 条，跳过过期和名称不匹配的项。只对可能更新的候选包查询构建状态，找到匹配的成功构建后停止。清理任务不会挤掉旧构建。
-- 定时任务每次只查最久未检查的一个启用仓库。默认 30 分钟轮询一轮，10 个仓库约每 3 分钟查一个。下载耗时超过间隔时，下一次检查会顺延。
+- 添加 GitHub 仓库后立即在后台检查一次，重启后会继续处理未完成的首次检查。未连接事件队列时，定时任务每次只查最久未检查的一个启用仓库。默认 30 分钟轮询一轮，10 个仓库约每 3 分钟查一个。下载耗时超过间隔时，下一次检查会顺延。
 - 第一页命中已同步的产物且没有更新的候选包时，每仓库只需两次列表请求，无需再查构建详情或下载文件。手动全部刷新会复用连接。
 - 服务在内存中按凭据和仓库缓存最近 64 组 Release 列表和 Actions 首页。后续通过 `ETag` 验证变化，GitHub 返回 `304` 时复用列表。需要翻页或跳过失败构建时，若首页、匹配规则和 Release 候选未变，最多复用 6 小时的筛选结果，到期前会按产物过期时间提前失效。仍在构建的候选包每轮复查。服务重启后重新建立缓存。
 - 定时和手动刷新共用 GitHub API 请求间隔，至少相隔 1 秒。剩余额度不超过 5 次时暂停到额度重置。触发限流时遵守 `Retry-After`，缺少等待提示时至少暂停 60 秒。
@@ -74,7 +74,7 @@ cd frontend && bun install && bun run dev
 
 GitHub App → Cloudflare Worker → 专用 Queue ← IPAStore 主动拉取。NAS 不开放新端口，不用逐个修改项目 Hook 或 Actions 工作流。未配置时保持原有轮询。
 
-1. 修改 `worker/wrangler.toml` 的 `GITHUB_OWNER` 为 GitHub 账号名。使用已授权的 Wrangler 创建**独立队列**，启用 [HTTP Pull](https://developers.cloudflare.com/queues/configuration/pull-consumers/)，部署 Worker：
+1. 将 `worker/wrangler.toml` 中的 `GITHUB_OWNER` 和 IPAStore 容器的 `GITHUB_OWNER` 环境变量设为同一 GitHub 账号名（默认 `wujiyu115`）。使用已授权的 Wrangler 创建**独立队列**，启用 [HTTP Pull](https://developers.cloudflare.com/queues/configuration/pull-consumers/)，部署 Worker：
 
    ```bash
    cd worker
@@ -89,7 +89,11 @@ GitHub App → Cloudflare Worker → 专用 Queue ← IPAStore 主动拉取。NA
 3. 创建仅限相应 Cloudflare 账户的 API Token，授予 Queues 读、写权限（确认消息需要写权限）。在 IPAStore「设置 → GitHub 事件通知」填写 Account ID、Queue ID（不是队列名）和 Token，启用并保存。Token 保存于 SQLite，后台不回显；不向 Worker 提供 GitHub Token 或 Cloudflare API Token。
 4. 用一次成功构建或已发布 Release 的更新验证。Worker 只发送仓库全名（`text`），不转发提交、附件或下载链接。队列每 20 秒拉取一次，消息在 SQLite 标记后确认；同批事件按仓库合并。未监控、已停用及非 GitHub 条目不会触发下载。**不要共用其他业务的队列**，无关消息也会被确认。实际更新仍由原有 GitHub 客户端按匹配规则和代理设置执行。
 
-收到首条事件并检查正常的仓库改为事件触发并每 6 小时兜底；未收到事件、同步报错或队列连接异常时使用常规检查间隔。应用详情中可查看上次事件时间。「队列已连接」仅表示 NAS 能拉取，不能检测 GitHub App 被卸载或 Worker 停止投递。关闭后恢复常规轮询。Worker 测试：`node --test worker/github-events.test.mjs`。
+队列正常时，`GITHUB_OWNER` 名下检查成功的仓库由事件触发同步，距上次检查满 24 小时再兜底检查，无需等到首条事件。其他账号的仓库、同步报错的仓库继续按常规间隔检查（默认 30 分钟）。队列断开或关闭后，所有仓库恢复常规轮询。
+
+请在 GitHub App 中授权该账号下所有需要监控的仓库。未授权的同账号仓库也会采用 24 小时间隔，可能延迟发现新包。「队列已连接」仅表示 NAS 能拉取，不能检测 GitHub App 被卸载或 Worker 停止投递。应用详情中可查看检查方式和上次事件时间。
+
+可运行 `node --test worker/github-events.test.mjs` 验证 Worker。
 
 ## Telegram 机器人收包（可选）
 
