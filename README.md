@@ -70,6 +70,27 @@ cd backend && PORT=6101 .venv/bin/python run_prod.py
 cd frontend && bun install && bun run dev
 ```
 
+## GitHub App 事件通知（可选）
+
+GitHub App → Cloudflare Worker → 专用 Queue ← IPAStore 主动拉取。NAS 不开放新端口，不用逐个修改项目 Hook 或 Actions 工作流。未配置时保持原有轮询。
+
+1. 修改 `worker/wrangler.toml` 的 `GITHUB_OWNER` 为 GitHub 账号名。使用已授权的 Wrangler 创建**独立队列**，启用 [HTTP Pull](https://developers.cloudflare.com/queues/configuration/pull-consumers/)，部署 Worker：
+
+   ```bash
+   cd worker
+   npx wrangler@4 queues create ipastore-github-events
+   npx wrangler@4 queues consumer http add ipastore-github-events
+   npx wrangler@4 deploy
+   npx wrangler@4 secret put WEBHOOK_SECRET
+   ```
+
+   使用密码管理器生成随机 Webhook Secret，交互式填入，勿写入代码或命令行。未配置密钥时 Worker 拒绝请求。
+2. 在 [GitHub Apps](https://github.com/settings/apps/new) 新建私有 App。Webhook URL 填 `https://<Worker 域名>/github`，Secret 与上一步一致。仓库权限只读 Actions、Contents 和默认 Metadata，订阅 **Workflow run** 和 **Release**。安装到自己的账号；只授权所需仓库，或选择全部仓库以自动覆盖未来仓库（包括私有仓库）。无需生成 App 私钥。GitHub 的 Recent Deliveries 中 `ping` 返回 200 代表签名验证通过，不代表 NAS 已连通。
+3. 创建仅限相应 Cloudflare 账户的 API Token，授予 Queues 读、写权限（确认消息需要写权限）。在 IPAStore「设置 → GitHub 事件通知」填写 Account ID、Queue ID（不是队列名）和 Token，启用并保存。Token 保存于 SQLite，后台不回显；不向 Worker 提供 GitHub Token 或 Cloudflare API Token。
+4. 用一次成功构建或已发布 Release 的更新验证。Worker 只发送仓库全名（`text`），不转发提交、附件或下载链接。队列每 20 秒拉取一次，消息在 SQLite 标记后确认；同批事件按仓库合并。未监控、已停用及非 GitHub 条目不会触发下载。**不要共用其他业务的队列**，无关消息也会被确认。实际更新仍由原有 GitHub 客户端按匹配规则和代理设置执行。
+
+收到首条事件并检查正常的仓库改为事件触发并每 6 小时兜底；未收到事件、同步报错或队列连接异常时使用常规检查间隔。应用详情中可查看上次事件时间。「队列已连接」仅表示 NAS 能拉取，不能检测 GitHub App 被卸载或 Worker 停止投递。关闭后恢复常规轮询。Worker 测试：`node --test worker/github-events.test.mjs`。
+
 ## Telegram 机器人收包（可选）
 
 IPAStore 主动调用本地 [Telegram Bot API](https://core.telegram.org/bots/api#using-a-local-bot-api-server) 的 `getUpdates`。无需公网入口、Webhook 或个人账号会话。只处理机器人收到的新消息，无法扫描历史记录。第三方频道不能加入机器人时，可将允许转发的 IPA 转发到机器人私聊。

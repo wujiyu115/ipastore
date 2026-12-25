@@ -1,0 +1,12 @@
+name = "ipastore-github-events"
+main = "github-events.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+GITHUB_OWNER = "wujiyu115"
+
+[[queues.producers]]
+binding = "EVENTS"
+queue = "ipastore-github-events"

@@ -17,6 +17,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 
 import db
+import github_events
 import source
 import telegram_bot
 import telegram_server
@@ -130,7 +131,9 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI):
         tasks = []
         if not os.getenv("IPASTORE_DISABLE_WATCHER"):
-            tasks = [asyncio.create_task(watcher.watch_loop()), asyncio.create_task(telegram_bot.run())]
+            tasks = [asyncio.create_task(fn()) for fn in (
+                watcher.watch_loop, telegram_bot.run, github_events.listen, watcher.event_loop,
+            )]
         try:
             yield
         finally:
@@ -196,6 +199,7 @@ def create_app() -> FastAPI:
         data = {k: db.get_setting(k) for k in SETTING_KEYS}
         data["keep_versions"] = data["keep_versions"] or str(db.keep_versions())
         data["github_token_set"] = bool(db.get_setting("github_token"))
+        data["github_events"] = github_events.status()
         proxy = db.get_setting("proxy_url", None)
         data["proxy_url"] = proxy or ""
         data["proxy_configured"] = proxy is not None
@@ -248,6 +252,8 @@ def create_app() -> FastAPI:
         fields = {}
         if "enabled" in payload:
             fields["enabled"] = 1 if payload["enabled"] else 0
+            if not fields["enabled"]:
+                fields.update(event_pending=0, event_at=0)
         if "use_proxy" in payload:
             fields["use_proxy"] = proxy_flag(payload["use_proxy"])
         if "pattern" in payload:
@@ -355,8 +361,13 @@ def create_app() -> FastAPI:
 
     @app.put("/api/settings", dependencies=[Depends(require_admin)])
     async def api_put_settings(payload: dict):
-        if "proxy_url" in payload:
-            address = proxy_url(payload["proxy_url"])
+        address = proxy_url(payload["proxy_url"]) if "proxy_url" in payload else None
+        if "github_events" in payload:
+            try:
+                github_events.save(payload["github_events"])
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+        if address is not None:
             changed = address != db.get_setting("proxy_url")
             db.set_proxy_url(address)
             if changed and telegram_bot.config()["use_proxy"]:

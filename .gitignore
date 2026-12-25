@@ -10,3 +10,5 @@ backend/data
 .git
 logs
 .env
+worker/.wrangler/
+worker/.dev.vars*

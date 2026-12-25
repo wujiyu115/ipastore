@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS repos (
     last_ref TEXT NOT NULL DEFAULT '',
     last_error TEXT NOT NULL DEFAULT '',
     checked_at REAL NOT NULL DEFAULT 0,
+    event_at REAL NOT NULL DEFAULT 0,
+    event_pending INTEGER NOT NULL DEFAULT 0,
     bundle_id TEXT NOT NULL DEFAULT '',
     app_name TEXT NOT NULL DEFAULT '',
     version TEXT NOT NULL DEFAULT '',
@@ -111,9 +113,11 @@ def init_db() -> None:
     try:
         conn.executescript(SCHEMA)
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(repos)")}
-        for column in ("is_local", "use_proxy"):
+        for column in ("is_local", "use_proxy", "event_pending"):
             if column not in columns:
                 conn.execute(f"ALTER TABLE repos ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+        if "event_at" not in columns:
+            conn.execute("ALTER TABLE repos ADD COLUMN event_at REAL NOT NULL DEFAULT 0")
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(versions)")}
         for column in ("artifact_time", "revision"):
             if column not in columns:

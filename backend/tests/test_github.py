@@ -114,11 +114,11 @@ def test_unchanged_lists_skip_deeper_pages_across_clients(clock, monkeypatch):
             return httpx.Response(304)
         return httpx.Response(200, json=pages[path], headers={"ETag": '"v1"'})
 
-    def poll(token, pattern):
+    def poll(token, pattern, fresh=False):
         calls.clear()
         gh = GitHub(token, httpx.MockTransport(respond))
         try:
-            return newest_candidate(gh, "me/app", pattern)
+            return newest_candidate(gh, "me/app", pattern, fresh=fresh)
         finally:
             gh.close()
 
@@ -126,6 +126,8 @@ def test_unchanged_lists_skip_deeper_pages_across_clients(clock, monkeypatch):
     assert len(calls) == 4
     assert poll("first", "ios")["ref"] == "artifact:1"
     assert calls == [(RELEASES, '"v1"'), (ARTIFACTS + "1", '"v1"')]
+    assert poll("first", "ios", fresh=True)["ref"] == "artifact:1"
+    assert (ARTIFACTS + "2", None) in calls
     monkeypatch.setattr(github.time, "time", lambda: 1000 + github.SCAN_CACHE_SECONDS)
     assert poll("first", "ios")["ref"] == "artifact:1"
     assert (ARTIFACTS + "2", None) in calls

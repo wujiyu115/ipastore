@@ -115,9 +115,12 @@ class GitHub:
                     f.write(chunk)
 
 
-def newest_candidate(gh, repo: str, pattern: str, last_ref: str = "") -> dict | None:
+def newest_candidate(gh, repo: str, pattern: str, last_ref: str = "", *, fresh=False) -> dict | None:
     """Newest matching release asset or artifact from a successful run."""
     cache = _repo_cache(gh.credential, repo)
+    if fresh:
+        # The workflow can finish without changing the artifact list's ETag.
+        cache["artifacts"].pop("key", None)
     best: dict | None = None
     for rel in gh.get(f"/repos/{repo}/releases?per_page=5", cache["releases"]):
         for asset in rel.get("assets", []):

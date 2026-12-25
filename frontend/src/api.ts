@@ -8,6 +8,8 @@ export type Repo = {
   last_ref: string;
   last_error: string;
   checked_at: number;
+  event_at: number;
+  event_pending: number;
   bundle_id: string;
   app_name: string;
   version: string;
@@ -47,6 +49,15 @@ export type Settings = {
   poll_minutes: string;
   keep_versions: string;
   github_token_set: boolean;
+  github_events: {
+    enabled: boolean;
+    account_id: string;
+    queue_id: string;
+    token_set: boolean;
+    connected: boolean;
+    last_ok: number;
+    error: string;
+  };
   proxy_url: string;
   proxy_configured: boolean;
 };

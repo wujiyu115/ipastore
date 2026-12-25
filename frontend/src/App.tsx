@@ -183,6 +183,18 @@ export default function App() {
     }).catch((e) => setError(`加载失败，${e.message}`));
   }, []);
   useEffect(() => {
+    if (!settings?.github_events.enabled) return;
+    let active = true;
+    const id = window.setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const [items, config] = await Promise.all([api.repos(), api.settings()]);
+        if (active) { setRepos(items); setSettings(config); }
+      } catch { /* A temporary outage should not discard the current list or form. */ }
+    }, 20000);
+    return () => { active = false; clearInterval(id); };
+  }, [settings?.github_events.enabled]);
+  useEffect(() => {
     if (!message) return;
     const id = window.setTimeout(() => setMessage(""), 4000);
     return () => window.clearTimeout(id);
@@ -281,9 +293,11 @@ export default function App() {
         return "Telegram 设置已保存";
       }
       if (panel === "设置") {
-        const payload = Object.fromEntries(data);
+        const { cf_account, cf_queue, cf_token, cf_enabled, cf_clear, ...payload } = Object.fromEntries(data);
         if (!value("github_token")) delete payload.github_token;
-        setSettings(await api.saveSettings(payload));
+        setSettings(await api.saveSettings({ ...payload, github_events: {
+          enabled: !!cf_enabled, account_id: cf_account, queue_id: cf_queue, token: cf_token, clear_token: !!cf_clear,
+        }}));
         setRepos(await api.repos());
         return "设置已保存";
       }
@@ -321,6 +335,7 @@ export default function App() {
     });
   }
 
+  const events = settings?.github_events;
   const themeLabel = theme === "dark" ? "切换浅色模式" : "切换深色模式";
   const feedback = error && <div role="alert">{error}</div>;
   const monitorFields = <>
@@ -347,7 +362,7 @@ export default function App() {
     <main className="wrap">
       <div className="heading between">
         <div><h1>应用管理</h1>
-          <div className="summary"><Icon name="clock" size={15} />每 {settings?.poll_minutes || 30} 分钟轮询<span>·</span>已用空间 {fmtSize(storage)}</div>
+          <div className="summary"><Icon name="clock" size={15} />{events?.connected ? "GitHub 事件 + 轮询" : `每 ${settings?.poll_minutes || 30} 分钟轮询`}<span>·</span>已用空间 {fmtSize(storage)}</div>
         </div>
         <div className="actions">
           <button disabled={disabled} onClick={() => open("添加仓库")}><Icon name="plus" />添加仓库</button>
@@ -442,7 +457,11 @@ export default function App() {
               <dt>本地版本</dt><dd>{selected.versions_count} 个 · {fmtSize(selected.versions_size)}</dd>
               <dt>更新时间</dt><dd>{fmtTime(selected.ipa_date)}</dd>
             </>}
-            {!selected.is_local && <><dt>上次检查</dt><dd>{fmtTime(selected.checked_at)}</dd></>}
+            {!selected.is_local && <>
+              <dt>上次检查</dt><dd>{fmtTime(selected.checked_at)}</dd>
+              <dt>检查方式</dt><dd>{selected.event_pending ? "收到事件，等待检查" : events?.connected && selected.event_at && !selected.last_error ? "GitHub 事件 + 6 小时兜底" : "定时轮询"}</dd>
+              {!!selected.event_at && <><dt>上次事件</dt><dd>{fmtTime(selected.event_at)}</dd></>}
+            </>}
           </dl>
           {!selected.is_local && monitorFields}
         </>}
@@ -467,6 +486,18 @@ export default function App() {
               return "Token 已清除";
             });
           }}>清除 Token</button>}
+          {events && <>
+            <h3>GitHub 事件通知</h3>
+            <label className="proxy-choice"><input type="checkbox" name="cf_enabled" defaultChecked={events.enabled} />启用 Cloudflare Queues
+              <small>每 20 秒拉取一次。收到事件的仓库每 6 小时兜底检查，其他仓库和队列异常时仍按原间隔轮询。</small>
+            </label>
+            {events.enabled && <small role="status">{events.error || (events.connected ? `队列已连接 · 上次拉取 ${fmtTime(events.last_ok)}` : "等待队列连接")}</small>}
+            <label>Cloudflare Account ID<input name="cf_account" defaultValue={events.account_id} placeholder="32 位账户 ID" /></label>
+            <label>Queue ID<input name="cf_queue" defaultValue={events.queue_id} placeholder="已开启 HTTP Pull 的专用队列 ID" /></label>
+            <label>Cloudflare API Token<input name="cf_token" type="password" autoComplete="new-password"
+              placeholder={events.token_set ? "已设置，留空不修改" : "需要队列读取和写入权限"} /></label>
+            {events.token_set && <label className="proxy-choice"><input type="checkbox" name="cf_clear" />保存时清除队列 Token（请先停用）</label>}
+          </>}
           <h3>软件源信息</h3>
           <label>源名称<input name="source_name" defaultValue={settings.source_name} /></label>
           <label>源标识<input name="source_identifier" defaultValue={settings.source_identifier} /></label>

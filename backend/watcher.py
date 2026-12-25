@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 
+import github_events
 from db import data_dir, file_path, get_conn, get_setting, keep_versions
 from github import GitHub, GitHubRateLimit, fetch_ipa, newest_candidate
 from ipa import IpaError, parse_ipa
@@ -51,7 +52,7 @@ def prune_versions(conn, repo: str, keep: int) -> list[Path]:
     return expired
 
 
-def sync_repo(row, gh=None, *, clients=None) -> None:
+def sync_repo(row, gh=None, *, clients=None, event=False) -> None:
     with _LOCK:
         # A manual refresh may have stored this artifact while the poll was queued.
         conn = get_conn()
@@ -59,8 +60,17 @@ def sync_repo(row, gh=None, *, clients=None) -> None:
             current = conn.execute("SELECT * FROM repos WHERE id=? AND is_local=0", (row["id"],)).fetchone()
         finally:
             conn.close()
-        if current:
-            _sync_repo(current, gh, clients)
+        if not current or (event and not (current["enabled"] and current["event_pending"])):
+            return
+        _sync_repo(current, gh, clients)
+        if current["event_pending"]:
+            # A second delivery during a download must stay queued.
+            conn = get_conn()
+            try:
+                conn.execute("UPDATE repos SET event_pending=0 WHERE id=? AND event_at=?", (current["id"], current["event_at"]))
+                conn.commit()
+            finally:
+                conn.close()
 
 
 def _sync_repo(row, gh, clients) -> None:
@@ -81,7 +91,7 @@ def _sync_repo(row, gh, clients) -> None:
                 if (token, proxy) not in clients:
                     clients[token, proxy] = GitHub(token, proxy=proxy)
                 gh = clients[token, proxy]
-        cand = newest_candidate(gh, repo, pattern, row["last_ref"])
+        cand = newest_candidate(gh, repo, pattern, row["last_ref"], fresh=bool(row["event_pending"]))
         if not cand:
             _update(repo, last_error="没有可用的 .ipa 产物（构建未成功或 artifact 已过期），检查 pattern", checked_at=time.time())
             return
@@ -215,25 +225,63 @@ def sync_all() -> None:
 
 
 def poll_one() -> float:
-    """Sync the least recently checked repo and return the delay until the next slot."""
-    conn = get_conn()
-    try:
-        row = conn.execute(
-            "SELECT *, COUNT(*) OVER () AS enabled_count FROM repos WHERE enabled=1 AND is_local=0 "
-            "ORDER BY checked_at, id LIMIT 1"
-        ).fetchone()
-    finally:
-        conn.close()
-    if not row:
-        return 60
+    """Poll uncovered repos normally; keep a six-hour safety check for verified event sources."""
     try:
         minutes = float(get_setting("poll_minutes", "30") or 30)
     except ValueError:
         minutes = 30
-    interval = max(60.0, minutes * 60) / row["enabled_count"]
+    period = max(60.0, minutes * 60)
+    conn = get_conn()
+    try:
+        if github_events.healthy():
+            row = conn.execute(
+                "SELECT *, checked_at + CASE WHEN event_at>0 AND last_error='' THEN 21600 ELSE ? END AS due "
+                "FROM repos WHERE enabled=1 AND is_local=0 ORDER BY due, id LIMIT 1", (period,)
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT *, COUNT(*) OVER () AS enabled_count FROM repos WHERE enabled=1 AND is_local=0 "
+                "ORDER BY checked_at, id LIMIT 1"
+            ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return 60
+    if "due" in row.keys():
+        delay = row["due"] - time.time()
+        if delay > 0:
+            return min(delay, 60)
+        sync_repo(row)
+        return 1
+    interval = period / row["enabled_count"]
     start = time.monotonic()
     sync_repo(row)
     return max(1.0, interval - (time.monotonic() - start))
+
+
+def next_event():
+    conn = get_conn()
+    try:
+        return conn.execute("SELECT id FROM repos WHERE enabled=1 AND is_local=0 AND event_pending=1 "
+                            "ORDER BY event_at, id LIMIT 1").fetchone()
+    finally:
+        conn.close()
+
+
+async def event_loop() -> None:
+    # Check SQLite before waiting so a restart cannot lose acknowledged messages.
+    while True:
+        try:
+            github_events.pending.clear()
+            row = next_event()
+            if row:
+                await asyncio.to_thread(sync_repo, row, event=True)
+            else:
+                await github_events.pending.wait()
+        except GitHubRateLimit as exc:
+            await asyncio.sleep(exc.seconds)
+        except Exception:
+            await asyncio.sleep(30)
 
 
 async def watch_loop() -> None:
