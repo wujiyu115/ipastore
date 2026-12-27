@@ -41,6 +41,17 @@ function appName(r: Repo) {
   return r.app_name || r.repo.split("/").pop() || r.repo;
 }
 
+const nameOrder = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+const sortRules = {
+  添加顺序: (a, b) => a.id - b.id,
+  最近添加: (a, b) => b.id - a.id,
+  最近更新: (a, b) => b.ipa_date - a.ipa_date,
+  应用名称: (a, b) => nameOrder.compare(appName(a), appName(b)),
+  大包优先: (a, b) => b.ipa_size - a.ipa_size,
+  需关注优先: (a, b) => Number(!!matches(b, "需关注")) - Number(!!matches(a, "需关注")),
+} satisfies Record<string, (a: Repo, b: Repo) => number>;
+const sortOptions = Object.keys(sortRules) as (keyof typeof sortRules)[];
+
 function Avatar({ repo }: { repo: Repo }) {
   const [failed, setFailed] = useState("");
   return <span className="avatar">{repo.icon_path && repo.download_key !== failed ? (
@@ -160,6 +171,10 @@ export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [tab, setTab] = useState<Tab>("全部");
   const [sourceFilter, setSourceFilter] = useState("");
+  const [sortBy, setSortBy] = useState(() => {
+    const saved = localStorage.getItem("repoSort");
+    return sortOptions.find((option) => option === saved) ?? "添加顺序";
+  });
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [proxyResult, setProxyResult] = useState("");
@@ -238,7 +253,7 @@ export default function App() {
     return (!sourceFilter || source === sourceFilter) &&
       [r.repo, r.app_name, r.bundle_id, source].some((s) => s.toLowerCase().includes(keyword));
   });
-  const visible = filtered.filter((r) => matches(r, tab));
+  const visible = filtered.filter((r) => matches(r, tab)).sort(sortRules[sortBy]);
   const pages = Math.max(1, Math.ceil(visible.length / pageSize));
   const currentPage = Math.min(page, pages);
   const start = (currentPage - 1) * pageSize;
@@ -320,7 +335,7 @@ export default function App() {
         setQuery("");
         setSourceFilter("");
         setTab("全部");
-        const index = items.findIndex((r) => r.id === added.id);
+        const index = [...items].sort(sortRules[sortBy]).findIndex((r) => r.id === added.id);
         setPage(Math.floor(Math.max(0, index) / pageSize) + 1);
       }
       return text;
@@ -392,6 +407,14 @@ export default function App() {
               <option>GitHub</option>
               <option>Telegram</option>
               <option>手动上传</option>
+            </select>
+            <select aria-label="应用排序" value={sortBy} onChange={(e) => {
+              const option = e.target.value as keyof typeof sortRules;
+              setSortBy(option);
+              localStorage.setItem("repoSort", option);
+              setPage(1);
+            }}>
+              {sortOptions.map((option) => <option key={option}>{option}</option>)}
             </select>
             <label className="search"><Icon name="search" />
               <input type="search" aria-label="搜索应用" placeholder="搜索应用、仓库或 ID" value={query} onChange={(e) => { setQuery(e.target.value); setPage(1); }} />

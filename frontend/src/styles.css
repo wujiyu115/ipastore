@@ -160,11 +160,15 @@ footer .danger { margin-right: auto; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 10px; font-size: 13px; border-bottom: 1px solid var(--line); padding: 4px 0 18px; }
 dt { color: var(--muted); }
 dd { text-align: right; margin: 0; }
+@media (max-width: 1000px) {
+  .toolbar { flex-direction: column; padding: 0 16px 13px; gap: 12px; }
+  nav { height: 49px; border-bottom: 1px solid var(--line); }
+  .toolbar .actions { width: 100%; gap: 8px; }
+  .search { width: auto; flex: 1; }
+}
 @media (max-width: 920px) {
   .size, .columns span:nth-child(5) { display: none; }
   .grid { grid-template-columns: minmax(170px, 2fr) 90px minmax(74px, 1fr) 140px 110px; padding-inline: 16px; }
-  .toolbar { padding-inline: 16px; }
-  .search { width: 190px; }
   .updated { font-size: 12px; }
 }
 @media (max-width: 760px) {
@@ -181,12 +185,10 @@ dd { text-align: right; margin: 0; }
   .source { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; padding: 8px 12px 12px; margin-bottom: 14px; }
   .source input { grid-row: 2; grid-column: 1/-1; padding: 0; border: 0; font-size: 12px; }
   .source .plain { min-height: 29px; font-size: 12px; padding: 4px 6px; }
-  .toolbar { flex-direction: column; padding: 0 13px 13px; gap: 12px; }
-  nav { height: 49px; justify-content: space-between; gap: 4px; border-bottom: 1px solid var(--line); }
+  .toolbar { padding-inline: 13px; }
+  nav { justify-content: space-between; gap: 4px; }
   nav button { font-size: 13px; gap: 4px; }
   nav button span { font-size: 11px; min-width: 16px; line-height: 18px; padding: 0 4px; }
-  .toolbar .actions { width: 100%; gap: 8px; }
-  .search { width: auto; flex: 1; }
   .grid { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 13px 14px 10px; }
   .columns { display: none; }
   .identity { gap: 10px; }
@@ -209,13 +211,14 @@ dd { text-align: right; margin: 0; }
   header .plain { margin: 0; padding-inline: 5px; }
   header .plain::before, header .plain svg { display: none; }
   .toolbar .actions { flex-wrap: wrap; }
-  .toolbar select { flex: 1; }
+  .toolbar select { flex: 1 1 auto; }
   .search { order: -1; flex-basis: 100%; }
 }
 @media (max-width: 375px) {
   .brand { font-size: 17px; gap: 5px; }
   .brand span { width: 26px; height: 26px; }
-  .heading button svg, .source .plain svg { display: none; }
+  .heading button svg, .source .plain svg, .toolbar button svg { display: none; }
+  .toolbar select, .toolbar .actions button { padding-inline: 4px; font-size: 12px; }
   nav button { gap: 2px; font-size: 12px; }
   .tools .icon { width: 30px; }
 }
